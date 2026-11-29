@@ -5773,9 +5773,34 @@ down | auth-failed` (plus the unchanged `missing-key`/`unsupported`) with
 >   civilian flights on top, whichever layer was turned on first; picks
 >   name the topmost first. The orders are negative, so every overlay at the
 >   default order (selection highlights, route endpoints, the tracked plane)
->   still draws over all of them. Always-visible contact
->   depth settings are unchanged. Cesium OIT weighted blending may soften strict
->   alpha layering on some GPUs, so the ordering remains a real-browser check.
+>   still draws over all of them. In 3D logarithmic-depth scenes with a depth
+>   texture (`ICON_GLOBE_DEPTH`), GPU icon sets reject fragments outside the
+>   active frustum (`v_depthFromNearPlusOne <= 0.9999999 || > far`); surface GPU
+>   icon sets (`drawOrder < 0`, non-opaque blend) draw and pick in `Pass.OPAQUE`
+>   with `depthMask: false` (testing `min(own, globeDepth) - bias(drawOrder)`
+>   clamped to `[1e-5, 1.0]` so closer 3D stations, orbital satellites and
+>   `drawOrder >= 0` overlays stay in front, `PickDepth` / `pickPosition` sees
+>   only the underlying surface even immediately after `scene.pick`, and
+>   ascending host order makes render and pick agree over both terrain and sky).
+>   Contexts without `depthTexture`, non-log-depth scenes, or explicit
+>   `blend: 'opaque'` sets compile out or bypass the surface command and fall
+>   back to near-plane depth in descending host order; native
+>   `PointPrimitiveCollection`/`BillboardCollection` sets with
+>   `disableDepthTest` still use Cesium's built-in near-plane depth. Cesium OIT
+>   weighted blending may soften strict alpha layering on some GPUs, so the
+>   ordering remains a real-browser check.
+> - **Sprites over trails:** flight, military, local ADS-B, vessel, transit,
+>   rail, launch and satellite orbit line sets use `TRAIL_DRAW_ORDER` (below
+>   every sprite layer). In the Cesium port, a default-blend line set at or
+>   below `TRAIL_DRAW_ORDER` routes its colour-pass commands into `Pass.VOXELS`
+>   (after globe and 3D-tile passes, before `Pass.OPAQUE` and
+>   `Pass.TRANSLUCENT`) for both colour rendering and colour-ID picking. Within
+>   each camera frustum, visible and terrain-dimmed (`depthFail`) trail
+>   segments draw and pick beneath opaque sprites, single-pass translucent
+>   sprites, 3D models and translucent edges while exposed trail segments stay
+>   pickable (a nearer frustum still draws after a farther frustum).
+>   Ground-clamped lines stay in their classification passes, and depth-only
+>   picks restore the command's original pass and render state.
 > - **Deterministic card stacking:** CCTV, FIRMS, vessel, and tracked-target
 >   cards use the shared world-overlay canvas. Detection paints through the
 >   same host/frame contract onto one host-owned blend surface beneath that
@@ -6529,7 +6554,7 @@ its criteria cannot be silently ignored.
 | Live AIS Vessels 🚢                  | AISStream websocket                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `src/data/aisLiveVessels.js`                                                                                                                              | `/api/vessels`                                                                                                               | 60s (+800ms visibility pass)                                                                                                |
 | Mapped Installations ⌖               | OpenFreeMap military areas; optional configured Overpass names and Google Places search                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | `src/data/militaryInstallations.js`                                                                                                                       | OpenFreeMap tiles, `/api/military-installations`, `/api/google/text-search`                                                  | viewport-driven; transient errors back off, missing capability switches to tiles                                            |
 | Earthquakes                          | USGS                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | `src/data/earthquakes.js`                                                                                                                                 | —                                                                                                                            | 60s                                                                                                                         |
-| Air quality            | US AQI computed per station (default view, the one index); EEA-band per-pollutant views (CO on WHO-based bands); OpenAQ observations (worldwide, optional key); optional host-supplied model field and forecast                                                                                                                                             | `src/layers/airQuality/`                              | `/api/air-quality/openaq`, optional `/api/air-quality/field`                                                        | OpenAQ per view                                                                   |
+| Air quality                          | US AQI computed per station (default view, the one index); EEA-band per-pollutant views (CO on WHO-based bands); OpenAQ observations (worldwide, optional key); optional host-supplied model field and forecast                                                                                                                                                                                                                                                                                                                                                                                            | `src/layers/airQuality/`                                                                                                                                  | `/api/air-quality/openaq`, optional `/api/air-quality/field`                                                                 | OpenAQ per view                                                                                                             |
 | Satellites                           | CelesTrak TLE + SATCAT; bundled UCS pack (purpose)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `src/data/satellites.js`                                                                                                                                  | `/api/celestrak` + `/api/celestrak-satcat`                                                                                   | 120s                                                                                                                        |
 | Space Missions (30d)                 | Launch Library 2 + CelesTrak                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `src/data/rocketLaunches.js`                                                                                                                              | `/api/launches` + `/api/celestrak/active`                                                                                    | 5 min                                                                                                                       |
 | Traffic                              | Selectable TomTom / OpenStreetMap / Hybrid roads; optional TomTom flow (BYOK)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | `src/data/traffic.js`                                                                                                                                     | browser-direct OpenFreeMap tiles; `/api/tomtom` for flow                                                                     | viewport-driven; capped tile cache                                                                                          |
@@ -8709,13 +8734,21 @@ its suggestions show, or a recent-place chip that came from them, the
 OpenStreetMap credit shows too; recent chips from the bundled packs credit
 Wikidata. A suggested house is named by its number and its street (or,
 without a street, its locality, district or city) in the order its country
-writes them: "10 Downing Street", "Hauptstraße 12". Nothing typed is held
+writes them: "10 Downing Street", "Hauptstraße 12". A picked suggestion is
+flown to at its own scale, the same whatever the map draws
+(`pickedPlaceFraming` in `src/locations.js`, from the kind and extent Photon
+gives it): a city or region frames its extent, checked as a searched one is
+(`placeFramingViewport`); a natural feature (a strait, a lake) frames its
+extent, or a swath when it is region-sized; an airport is seen from a 3 km
+range (about 1.7 km up), a park or neighbourhood from 1.4 km, a street from
+900 m, and a house or shop from 250 m, as typed coordinates are. A city or
+region with no extent is seen from 12 km or 400 km. Nothing typed is held
 back as private: what is typed goes to place suggestions, the place search
 and Ask GEV as any other line does. A place's name is six words at most, or ten
 when it has a number in it (an address: "1600 Pennsylvania Ave NW
 Washington DC 20500"). The places picked from the Omnibar's rows and chips that carry a position
 (a typed name searched as a place, or a plan's place, is not kept; the last 20:
-name, position and where the name came from) are kept in this browser's
+name, position, a suggestion's kind and extent, and where the name came from) are kept in this browser's
 `localStorage` under `gev:omnibar:recent-places` for the strip; nothing
 clears them but the browser's own site data. Setting `PHOTON_URL`
 empty turns the suggestions off along with it. Small places come from the
