@@ -517,8 +517,12 @@ body:not(.cockpit-mode) #intel-hud .hud-edge {
 /* GSD / ALT / AIS readout: lower right, under the Autopilot panel and on
    the bottom edge, or just above POWER UP / language while the dock and
    corner row show. The right rail treats it as an obstacle, so the panel
-   always ends above it and never sits under the corner row. */
+   always ends above it and never sits under the corner row. Placed on the
+   HUD, not in the grid slot upstream's tactical HUD gives it with the
+   Omnibar dock (omnibar-dock.css), so these offsets mean the same there. */
 body:not(.cockpit-mode) #intel-hud .hud-bottom-right {
+  position: absolute !important;
+  grid-area: auto !important;
   right: var(--right-rail-x, 52px) !important;
   bottom: calc(0.9rem + 44px) !important;
   transition: bottom 0.35s ease;
