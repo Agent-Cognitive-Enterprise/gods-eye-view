@@ -30,6 +30,7 @@ import {
   sourceStatus,
 } from '../../../src/airsea/sources.js';
 import { AISSTREAM_CACHE_MAX, aisStreamRows } from '../vessels/ais-store.js';
+import { nonVesselKind } from '../../../src/data/vesselTypes.js';
 import path from 'node:path';
 import { subscribeTrafficSnapshots, trafficSnapshotsSince } from './bus.js';
 import { HOUR_MS, createTrafficHistory } from './history.js';
@@ -73,6 +74,22 @@ const RESOLUTIONS = new Set([1, 2, 3, 4]);
 const CACHE_MS = 30_000;
 // Fine cells only for a bounded view.
 const MAX_FINE_BOX_DEGREES = 60;
+
+/**
+ * The AISStream rows sea traffic counts: everything but AIS base and coast
+ * stations and search-and-rescue aircraft (`nonVesselKind` in
+ * src/data/vesselTypes.js), which the app's AIS subscription receives since
+ * upstream 2f41fdfd. They are not sea traffic, and leaving them out keeps
+ * the counts, and the anomaly baselines built from them, as they were.
+ * @param {object[]} rows
+ * @returns {object[]}
+ */
+export function seaTrafficRows(rows) {
+  return (Array.isArray(rows) ? rows : []).filter((row) => {
+    const kind = nonVesselKind(row ?? {});
+    return kind !== 'station' && kind !== 'aircraft';
+  });
+}
 
 /**
  * @param {{now?: () => number, snapshots?: Function, subscribe?: Function,
@@ -168,7 +185,7 @@ export function createAirSeaService({
     if (!aisConfigured()) last.aisstream = { configured: false };
     else if (t - lastAisAt >= AIS_READ_EVERY_MS - AIS_READ_SLACK_MS) {
       lastAisAt = t;
-      const rows = readAisRows();
+      const rows = seaTrafficRows(readAisRows());
       if (rows.length)
         note(
           'aisstream',

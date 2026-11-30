@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { collectionPlan, createAirSeaService, parseBox } from './index.js';
+import {
+  collectionPlan,
+  createAirSeaService,
+  parseBox,
+  seaTrafficRows,
+} from './index.js';
 
 const NOW = Date.UTC(2026, 9, 30, 12, 0, 0);
 const sec = (ms) => Math.floor(ms / 1000);
@@ -63,6 +68,43 @@ test('density counts each aircraft once across the existing feeds and reports co
   assert.equal(result.sources.opensky.status, 'healthy');
   assert.equal(result.sources['adsblol-mil'].status, 'healthy');
   assert.ok(result.cells.every((c) => c.ring.length >= 6));
+});
+
+test('sea traffic leaves out AIS stations and SAR aircraft, and counts the rest as before', () => {
+  const at = sec(NOW - 30_000);
+  const row = (mmsi, lat, extra = {}) => ({
+    mmsi,
+    lat,
+    lon: 151.3,
+    speed: 0,
+    last_position_epoch: at,
+    ...extra,
+  });
+  const rows = [
+    row('503123456', -33.9, { type: 'Cargo' }), // a ship
+    row(2503100, -33.91), // a coast station, its leading zeros dropped
+    row('002503101', -33.92), // a base station
+    row('111503100', -33.93, { altitude: 300 }), // a SAR aircraft
+    row('995031234', -33.94, { type: 'Cardinal Mark N' }), // an aid, as before
+    row('970123456', -33.95), // a distress beacon, as before
+  ];
+  assert.deepEqual(
+    seaTrafficRows(rows).map(({ mmsi }) => String(mmsi)),
+    ['503123456', '995031234', '970123456'],
+  );
+  assert.deepEqual(seaTrafficRows(null), []);
+  process.env.AISSTREAM_API_KEY = 'secret-test-key-123';
+  try {
+    const svc = service({ aisKey: true, aisRows: rows });
+    const result = svc.density({
+      domain: 'sea',
+      resolution: 3,
+      windowMs: 3600_000,
+    });
+    assert.equal(result.total, 3);
+  } finally {
+    delete process.env.AISSTREAM_API_KEY;
+  }
 });
 
 test('6/7: no feed means no coverage, and a feed outage is not an empty sky', () => {
