@@ -6,13 +6,20 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   ALWAYS_NEW,
+  RUN_TIMEOUT_MS,
   errorKind,
   failingTests,
   runBatched,
+  runTimeoutMs,
   summaryCounts,
 } from '../../scripts/run-unit-tests-batched.mjs';
 import {
   ALWAYS_NEW_PREFIXES,
+  FLAKY_BATCHES,
+  FLAKY_BUDGET_MS,
+  FLAKY_RERUNS,
+  FLAKY_RUN_TIMEOUT_MS,
+  excuseFlaky,
   formatReport,
   newFailures,
   unitGate,
@@ -555,4 +562,396 @@ test('the error kind is stable across runs and tells an assertion from a crash o
     ),
     { 'src/k.test.mjs': ['works [TypeError]'] },
   );
+});
+
+// Fork: telling a flaky test from a broken one.
+
+test('the summary lists each batch; together, a failing batch is filed by file without solo runs', () => {
+  const files = Array.from({ length: 5 }, (_, i) => `src/t${i}.test.mjs`);
+  const calls = [];
+  const summary = runBatched({
+    files,
+    batchSize: 3,
+    calibrated: false,
+    root: ROOT,
+    solo: false,
+    run: fakeRun(
+      {
+        alone: {
+          'src/t1.test.mjs': [
+            { at: 'src/t1.test.mjs:2:1', name: 'one', error: 'Error: no' },
+          ],
+        },
+        together: [
+          { at: 'src/helper.mjs:9:1', name: 'shared', error: 'Error: x' },
+        ],
+      },
+      calls,
+    ),
+  });
+  assert.deepEqual(summary.batches, [files.slice(0, 3), files.slice(3)]);
+  assert.equal(calls.length, 2, 'no file of the failing batch ran alone');
+  assert.deepEqual(summary.failures['src/t1.test.mjs'], ['one [Error]']);
+  // A helper module's test is filed under the batch, which never matches.
+  const label = Object.keys(summary.failures).find((k) =>
+    k.startsWith('batch 1'),
+  );
+  assert.deepEqual(summary.failures[label], ['shared [Error]']);
+});
+
+test('together, a batch that failed without a recap is a failure of the batch', () => {
+  const summary = runBatched({
+    files: ['src/a.test.mjs', 'src/b.test.mjs'],
+    calibrated: false,
+    root: ROOT,
+    solo: false,
+    run: () => ({ status: null, error: 'ETIMEDOUT', output: '' }),
+  });
+  const [label] = Object.keys(summary.failures);
+  assert.ok(label.startsWith('batch 1'), label);
+  assert.ok(summary.failures[label][0].startsWith(ALWAYS_NEW[1]));
+});
+
+const BATCH = ['src/a.test.mjs', 'src/flaky.test.mjs', 'src/win.test.mjs'];
+/** A rerun that answers with each attempt's failures in turn. */
+function reruns(answers, calls = []) {
+  return (files) => {
+    calls.push(files);
+    const failures = answers[calls.length - 1] ?? {};
+    return { summary: { tests: 30, failures } };
+  };
+}
+const FLAKY = 'keeps the interface [AssertionError]';
+const fresh = { 'src/flaky.test.mjs': [`${ALWAYS_NEW[2]}${FLAKY}`] };
+// The branch fails these too (Windows-only failures in the same batch).
+const base = { 'src/win.test.mjs': ['w [E]'] };
+
+test('a new failure its batch does not repeat is flaky and excused, with the rerun named', () => {
+  const calls = [];
+  const result = excuseFlaky(
+    fresh,
+    [BATCH],
+    reruns(
+      [
+        { 'src/flaky.test.mjs': [FLAKY], 'src/win.test.mjs': ['w [E]'] },
+        { 'src/win.test.mjs': ['w [E]'] },
+      ],
+      calls,
+    ),
+    { base },
+  );
+  assert.deepEqual(result.fresh, {});
+  assert.deepEqual(result.flaky, [
+    { file: 'src/flaky.test.mjs', tests: [FLAKY], passed_on_rerun: 2 },
+  ]);
+  assert.deepEqual(calls, [BATCH, BATCH], 'the same batch, in its order');
+});
+
+test('a failure the branch shares in the same file does not stop it being excused', () => {
+  const mixed = { 'src/win.test.mjs': ['new [AssertionError]'] };
+  const result = excuseFlaky(
+    mixed,
+    [BATCH],
+    reruns([{ 'src/win.test.mjs': ['w [E]'] }]),
+    { base },
+  );
+  assert.deepEqual(result.fresh, {});
+  assert.equal(result.flaky.length, 1);
+});
+
+test('a test the merge broke fails every rerun and still counts', () => {
+  const calls = [];
+  const broken = { 'src/a.test.mjs': ['broken [AssertionError]'] };
+  const result = excuseFlaky(
+    broken,
+    [BATCH],
+    reruns([broken, broken, broken, {}], calls),
+  );
+  assert.deepEqual(result.fresh, broken);
+  assert.deepEqual(result.flaky, []);
+  assert.equal(calls.length, FLAKY_RERUNS);
+  assert.match(result.note, /failed again on all 3 reruns/);
+});
+
+test('a rerun that fails the file differently is not a pass: another error, another test', () => {
+  for (const again of [
+    ['keeps the interface [test timed out after #ms]'],
+    ['another test [TypeError]'],
+  ]) {
+    const result = excuseFlaky(
+      fresh,
+      [BATCH],
+      reruns([
+        { 'src/flaky.test.mjs': again },
+        { 'src/flaky.test.mjs': again },
+        { 'src/flaky.test.mjs': again },
+      ]),
+      { base },
+    );
+    assert.deepEqual(result.fresh, fresh, again[0]);
+    assert.deepEqual(result.flaky, []);
+  }
+});
+
+test('a failure that moves to another file of the batch is the batch failing', () => {
+  const result = excuseFlaky(
+    fresh,
+    [BATCH],
+    reruns([
+      { 'src/a.test.mjs': ['listens [Error]'], 'src/win.test.mjs': ['w [E]'] },
+    ]),
+    { base },
+  );
+  assert.deepEqual(result.fresh, fresh);
+  assert.deepEqual(result.flaky, []);
+  assert.match(result.note, /failed src\/a\.test\.mjs instead/);
+});
+
+test('nothing is rerun when the gate fails whatever a rerun shows', () => {
+  for (const extra of [
+    { 'src/a.test.mjs': [`${ALWAYS_NEW[0]}src/a.test.mjs`] },
+    {
+      'src/a.test.mjs': [
+        `${ALWAYS_NEW[1]}exited 1 without naming a failing test`,
+      ],
+    },
+    { 'src/probe.test.mjs': ['budget [Error]'] },
+    { 'batch 1 (src/a.test.mjs - src/win.test.mjs)': ['shared [Error]'] },
+  ]) {
+    const calls = [];
+    const all = { ...fresh, ...extra };
+    const result = excuseFlaky(all, [BATCH], reruns([], calls), { base });
+    assert.deepEqual(result.fresh, all);
+    assert.equal(calls.length, 0, Object.keys(extra)[0]);
+  }
+});
+
+test('new failures in more batches than a flaky test makes are not rerun', () => {
+  const batches = Array.from({ length: FLAKY_BATCHES + 1 }, (_, i) => [
+    `src/b${i}.test.mjs`,
+  ]);
+  const many = Object.fromEntries(batches.map(([f]) => [f, ['x [Error]']]));
+  const calls = [];
+  const result = excuseFlaky(many, batches, reruns([], calls));
+  assert.equal(calls.length, 0);
+  assert.deepEqual(result.fresh, many);
+  assert.match(result.note, /more than a flaky test makes/);
+  // Within the limit, each batch is rerun once and all are excused.
+  const few = Object.fromEntries(Object.entries(many).slice(0, FLAKY_BATCHES));
+  const fewCalls = [];
+  const ok = excuseFlaky(few, batches, reruns([], fewCalls));
+  assert.equal(fewCalls.length, FLAKY_BATCHES);
+  assert.deepEqual(ok.fresh, {});
+});
+
+test('once a file fails all its reruns, no other batch is rerun', () => {
+  const batches = [['src/b0.test.mjs'], ['src/b1.test.mjs']];
+  const two = {
+    'src/b0.test.mjs': ['broken [Error]'],
+    'src/b1.test.mjs': ['flaky [Error]'],
+  };
+  const calls = [];
+  const broken = { 'src/b0.test.mjs': ['broken [Error]'] };
+  const result = excuseFlaky(
+    two,
+    batches,
+    reruns([broken, broken, broken], calls),
+  );
+  assert.equal(calls.length, FLAKY_RERUNS);
+  assert.ok(calls.every((files) => files[0] === 'src/b0.test.mjs'));
+  assert.deepEqual(result.fresh, two);
+  assert.deepEqual(result.flaky, []);
+});
+
+test('a rerun cut short stops the reruns and excuses nothing', () => {
+  for (const summary of [
+    null,
+    { tests: 0, failures: {} },
+    { tests: 30 },
+    { tests: 30, failures: [] },
+    {
+      tests: 30,
+      failures: {
+        'batch 1 (x - y)': [`${ALWAYS_NEW[1]}the batch exited null`],
+      },
+    },
+    {
+      tests: 30,
+      failures: { 'src/a.test.mjs': [`${ALWAYS_NEW[0]}src/a.test.mjs`] },
+    },
+    { tests: 30, failures: { 'src/a.test.mjs': 'x' } },
+  ]) {
+    const calls = [];
+    const result = excuseFlaky(
+      fresh,
+      [BATCH],
+      (files) => {
+        calls.push(files);
+        return { summary };
+      },
+      { base },
+    );
+    assert.deepEqual(result.fresh, fresh, JSON.stringify(summary));
+    assert.equal(calls.length, 1, 'never retried');
+  }
+});
+
+test('the reruns stop when their time is up, or at the deadline', () => {
+  let clock = 0;
+  const calls = [];
+  const slow = (files) => {
+    calls.push(files);
+    clock += FLAKY_BUDGET_MS;
+    return {
+      summary: { tests: 30, failures: { 'src/flaky.test.mjs': [FLAKY] } },
+    };
+  };
+  const result = excuseFlaky(fresh, [BATCH], slow, { now: () => clock });
+  assert.equal(calls.length, 1);
+  assert.deepEqual(result.fresh, fresh);
+  assert.match(result.note, /no time left/);
+  const late = excuseFlaky(fresh, [BATCH], reruns([]), {
+    now: () => 100,
+    deadline: 50,
+  });
+  assert.deepEqual(late.fresh, fresh);
+  assert.match(late.note, /no time left/);
+});
+
+test('a rerun can be given a shorter limit, never a longer one', () => {
+  assert.equal(runTimeoutMs({}), RUN_TIMEOUT_MS);
+  assert.equal(runTimeoutMs({ GEV_UNIT_RUN_TIMEOUT_MS: '180000' }), 180_000);
+  assert.equal(
+    runTimeoutMs({ GEV_UNIT_RUN_TIMEOUT_MS: String(RUN_TIMEOUT_MS * 2) }),
+    RUN_TIMEOUT_MS,
+  );
+  assert.equal(
+    runTimeoutMs({ GEV_UNIT_RUN_TIMEOUT_MS: 'soon' }),
+    RUN_TIMEOUT_MS,
+  );
+  assert.equal(runTimeoutMs({ GEV_UNIT_RUN_TIMEOUT_MS: '-1' }), RUN_TIMEOUT_MS);
+});
+
+test('the report names the flaky files it did not count', () => {
+  const text = formatReport({
+    status: 'clean',
+    branch: 'HEAD',
+    head: 'a'.repeat(40),
+    upstream: 'upstream/main',
+    upstream_head: 'b'.repeat(40),
+    behind: 1,
+    ahead: 1,
+    upstream_changed: ['x'],
+    overlap: [],
+    conflicts: [],
+    gates: [
+      {
+        name: 'unit tests (batched)',
+        pass: true,
+        tests: 9,
+        seconds: 1,
+        also_failing_on_branch: [],
+        flaky: [
+          { file: 'src/flaky.test.mjs', tests: ['x'], passed_on_rerun: 1 },
+        ],
+        tail: '',
+      },
+    ],
+  });
+  assert.ok(
+    text.includes(
+      'flaky (passed when its batch ran again), so not counted: `src/flaky.test.mjs` (rerun 1)',
+    ),
+    text,
+  );
+});
+
+// End to end: a merged tree whose runner lists its batches and answers a
+// together rerun from together.json.
+const FLAKY_STUB = `import fs from 'node:fs';
+const together = process.argv.includes('--together');
+if (together) fs.writeFileSync('together-env.txt', String(process.env.GEV_UNIT_RUN_TIMEOUT_MS));
+const failures = JSON.parse(fs.readFileSync(together ? 'together.json' : 'failures.json', 'utf8'));
+console.log('stub');
+console.log(JSON.stringify({ files: 3, tests: 6, pass: 5, fail: Object.keys(failures).length, failures, batches: [['src/known.test.mjs', 'src/other.test.mjs']] }));
+`;
+
+function flakyTree(t, failures, together) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gev-unit-flaky-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(dir, 'scripts'));
+  fs.writeFileSync(
+    path.join(dir, 'scripts/run-unit-tests-batched.mjs'),
+    FLAKY_STUB,
+  );
+  fs.writeFileSync(path.join(dir, 'failures.json'), JSON.stringify(failures));
+  fs.writeFileSync(path.join(dir, 'together.json'), JSON.stringify(together));
+  return dir;
+}
+
+test('Windows rules: a batch-only failure its batch rerun passes is flaky; one it repeats fails', (t) => {
+  const { root, head } = gateRepo({ 'src/known.test.mjs': ['always'] });
+  const failures = {
+    'src/known.test.mjs': ['always'],
+    'src/other.test.mjs': [`${ALWAYS_NEW[2]}paints nothing [AssertionError]`],
+  };
+  const passedDir = flakyTree(t, failures, {
+    'src/known.test.mjs': ['always'],
+  });
+  const passed = unitGate(passedDir, root, head, 'win32');
+  assert.equal(passed.pass, true, passed.tail);
+  assert.deepEqual(passed.flaky, [
+    {
+      file: 'src/other.test.mjs',
+      tests: ['paints nothing [AssertionError]'],
+      passed_on_rerun: 1,
+    },
+  ]);
+  assert.deepEqual(passed.also_failing_on_branch, ['src/known.test.mjs']);
+  assert.equal(
+    fs.readFileSync(path.join(passedDir, 'together-env.txt'), 'utf8'),
+    String(FLAKY_RUN_TIMEOUT_MS),
+    'the rerun runs under the shorter limit',
+  );
+  const failed = unitGate(
+    flakyTree(t, failures, {
+      'src/known.test.mjs': ['always'],
+      'src/other.test.mjs': ['paints nothing [AssertionError]'],
+    }),
+    root,
+    head,
+    'win32',
+  );
+  assert.equal(failed.pass, false);
+  assert.equal(failed.flaky, undefined);
+  assert.ok(failed.tail.includes('paints nothing'), failed.tail);
+  assert.equal(worktrees(root), 1);
+});
+
+test('Windows rules: a failure the branch shares in the flaky file does not block it', (t) => {
+  const { root, head } = gateRepo({
+    'src/known.test.mjs': ['always'],
+    'src/other.test.mjs': ['shared [Error]'],
+  });
+  const gate = unitGate(
+    flakyTree(
+      t,
+      {
+        'src/known.test.mjs': ['always'],
+        'src/other.test.mjs': [
+          'shared [Error]',
+          `${ALWAYS_NEW[2]}paints nothing [AssertionError]`,
+        ],
+      },
+      {
+        'src/known.test.mjs': ['always'],
+        'src/other.test.mjs': ['shared [Error]'],
+      },
+    ),
+    root,
+    head,
+    'win32',
+  );
+  assert.equal(gate.pass, true, gate.tail);
+  assert.equal(gate.flaky?.length, 1);
 });

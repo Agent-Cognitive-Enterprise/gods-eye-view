@@ -15,10 +15,14 @@
 // only on a calibrated Node unless GEV_REQUIRE_ALLOCATION_GATE=1): when
 // upstream changes that order, change it here as well.
 //
-//   node scripts/run-unit-tests-batched.mjs [--json] [--files a.test.mjs,b.test.mjs]
+//   node scripts/run-unit-tests-batched.mjs [--json] [--files a.test.mjs,b.test.mjs] [--together]
 //
 // --files runs only those files (allocation probes among them in their own
-// isolated processes). --json prints the summary as JSON on the last line.
+// isolated processes). --together skips the solo reruns of a failing batch: a
+// failure is filed under the file whose test failed, as the batch saw it
+// (scripts/upstream-check.mjs runs a batch again this way to tell a flaky
+// test from a broken one). --json prints the summary as JSON on the last
+// line; its `batches` lists the files of each batch, in order.
 // Exit code: 0 when every test passed and at least one ran, 1 otherwise.
 
 import { spawnSync } from 'node:child_process';
@@ -139,11 +143,13 @@ export function runBatched({
   batchSize = BATCH_SIZE,
   calibrated = isCalibratedAllocationRuntime(),
   root = process.cwd(),
+  solo: runAlone = true,
 }) {
   const allocation = new Set(ALLOCATION_TEST_FILES);
   const ordinary = files.filter((file) => !allocation.has(file));
   const probes = files.filter((file) => allocation.has(file));
   const totals = { tests: 0, pass: 0, fail: 0 };
+  const batches = [];
   const failures = {};
   const errors = {};
   const add = (counts) => {
@@ -175,11 +181,25 @@ export function runBatched({
   };
   for (let i = 0; i < ordinary.length; i += batchSize) {
     const batch = ordinary.slice(i, i + batchSize);
+    batches.push(batch);
     const result = run(['--test', '--test-reporter=spec', ...batch]);
     add(summaryCounts(result.output));
     if (result.status === 0) continue;
     const label = `batch ${i / batchSize + 1} (${batch[0]} … ${batch.at(-1)})`;
     const together = failingTests(result.output, root);
+    if (!runAlone) {
+      // As the batch saw it: each failure under the file whose test failed.
+      for (const test of together) {
+        const owner = batch.includes(test.at) ? test.at : label;
+        record(owner, keyOf(test), test.error);
+      }
+      if (result.status === null || result.error || !together.length)
+        record(
+          label,
+          `${ALWAYS_NEW[1]}the batch ${exitText(result)} without a recap of what failed`,
+        );
+      continue;
+    }
     const solo = {};
     for (const file of batch)
       solo[file] = settle(file, run(['--test', '--test-reporter=spec', file]));
@@ -231,7 +251,7 @@ export function runBatched({
       add(summaryCounts(result.output));
       settle(file, result);
     }
-  return { files: files.length, ...totals, failures, errors };
+  return { files: files.length, ...totals, failures, errors, batches };
 }
 
 /**
@@ -240,6 +260,17 @@ export function runBatched({
  * its worktrees behind.
  */
 export const RUN_TIMEOUT_MS = 8 * 60_000;
+
+/**
+ * A run's limit: RUN_TIMEOUT_MS, or a shorter one from
+ * GEV_UNIT_RUN_TIMEOUT_MS (scripts/upstream-check.mjs bounds its reruns so).
+ */
+export function runTimeoutMs(env = process.env) {
+  const ms = Number(env.GEV_UNIT_RUN_TIMEOUT_MS);
+  return Number.isFinite(ms) && ms > 0 && ms < RUN_TIMEOUT_MS
+    ? ms
+    : RUN_TIMEOUT_MS;
+}
 
 /** One Node process with the unit flags, in `cwd`. */
 export function nodeRunner(cwd) {
@@ -252,7 +283,7 @@ export function nodeRunner(cwd) {
         encoding: 'utf8',
         env: process.env,
         maxBuffer: 256 * 1024 * 1024,
-        timeout: RUN_TIMEOUT_MS,
+        timeout: runTimeoutMs(),
         killSignal: 'SIGKILL',
       },
     );
@@ -278,7 +309,11 @@ if (import.meta.url === invokedPath) {
           .split(',')
           .filter(Boolean)
       : [...plan.parallel, ...plan.serializedAllocations];
-  const summary = runBatched({ files, run: nodeRunner(process.cwd()) });
+  const summary = runBatched({
+    files,
+    run: nodeRunner(process.cwd()),
+    solo: !args.includes('--together'),
+  });
   const failing = Object.keys(summary.failures);
   console.log(
     `files ${summary.files}; tests ${summary.tests}, pass ${summary.pass}, fail ${summary.fail}; failing files: ${failing.length ? failing.join(', ') : 'none'}`,

@@ -167,7 +167,11 @@ function removeWorktree(root, dir, added) {
  * The batched unit run (scripts/run-unit-tests-batched.mjs) in `cwd`: the
  * tree's own runner, or this checker's copy when the tree predates it.
  */
-function batchedUnitRun(cwd, files = null) {
+function batchedUnitRun(
+  cwd,
+  files = null,
+  { together = false, timeoutMs = null } = {},
+) {
   const own = path.join(cwd, 'scripts/run-unit-tests-batched.mjs');
   const result = spawnSync(
     process.execPath,
@@ -177,11 +181,16 @@ function batchedUnitRun(cwd, files = null) {
         : path.join(path.dirname(SCRIPT_PATH), 'run-unit-tests-batched.mjs'),
       '--json',
       ...(files ? ['--files', files.join(',')] : []),
+      ...(together ? ['--together'] : []),
     ],
     {
       cwd,
       encoding: 'utf8',
-      env: { ...process.env, PUPPETEER_SKIP_DOWNLOAD: '1' },
+      env: {
+        ...process.env,
+        PUPPETEER_SKIP_DOWNLOAD: '1',
+        ...(timeoutMs ? { GEV_UNIT_RUN_TIMEOUT_MS: String(timeoutMs) } : {}),
+      },
       maxBuffer: 64 * 1024 * 1024,
     },
   );
@@ -227,6 +236,133 @@ export function newFailures(merged, base) {
     if (added.length) fresh[file] = added;
   }
   return fresh;
+}
+
+/** How often a batch with a new failure is run again before it counts. */
+export const FLAKY_RERUNS = 3;
+
+/** New failures in more batches than this are a broken merge: not rerun. */
+export const FLAKY_BATCHES = 3;
+
+/** The reruns' time, all together, which bounds the gate's. */
+export const FLAKY_BUDGET_MS = 6 * 60_000;
+
+/** One rerun's limit: a batch takes 70 to 100 seconds. */
+export const FLAKY_RUN_TIMEOUT_MS = 3 * 60_000;
+
+/** No rerun starts once the unit gate has run this long (the task has an hour). */
+export const FLAKY_DEADLINE_MS = 40 * 60_000;
+
+/** A test's key without the batch-only mark. */
+const bareKey = (name) =>
+  name.startsWith(ALWAYS_NEW_PREFIXES[2])
+    ? name.slice(ALWAYS_NEW_PREFIXES[2].length)
+    : name;
+
+/** A whole-file failure or one that named nothing: never excused. */
+const strictKey = (name) =>
+  name.startsWith(ALWAYS_NEW_PREFIXES[0]) ||
+  name.startsWith(ALWAYS_NEW_PREFIXES[1]);
+
+const isRecord = (value) =>
+  Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
+/**
+ * Fork: new failures (newFailures) that a rerun does not repeat are flaky,
+ * not broken. Each file with a new failure has its batch (`batches`, as the
+ * merged run ran them) run again, together as before, up to FLAKY_RERUNS
+ * times, and is excused once a rerun fails nothing in it that the branch
+ * (`base`, the branch rerun's failures) does not fail too: any other failure
+ * in it, whatever its name or error, means it is not excused, and so does
+ * one in another file of the batch (a failure that moves between files,
+ * two tests sharing a port, is still the batch failing). All or
+ * nothing: the reruns happen only when every new failure could be excused,
+ * and the gate passes only when every one was. So nothing is rerun when a
+ * new failure is a whole-file or unnamed one, is filed under a batch rather
+ * than a file, or is in no batch (an allocation probe, run once by design),
+ * nor when new failures span more than FLAKY_BATCHES batches; and the reruns
+ * stop at the first file that fails all of its own, at a rerun cut short
+ * (no summary, no tests, or a failure it could not file under a file of the
+ * batch: a timeout, a crash, a helper module's test), past `budgetMs` of
+ * reruns, or at `deadline`. `rerun(files)` runs files together and returns
+ * { summary }. Returns `{ fresh, flaky, note }`: `fresh` what still counts
+ * (all of it, unless all was excused), `flaky` what was excused, for the
+ * report ([{ file, tests, passed_on_rerun }]), `note` why reruns stopped.
+ */
+export function excuseFlaky(
+  fresh,
+  batches,
+  rerun,
+  {
+    base = {},
+    attempts = FLAKY_RERUNS,
+    maxBatches = FLAKY_BATCHES,
+    budgetMs = FLAKY_BUDGET_MS,
+    deadline = Infinity,
+    now = Date.now,
+  } = {},
+) {
+  const counted = (note = '') => ({ fresh, flaky: [], note });
+  const entries = Object.entries(fresh);
+  if (!entries.length) return counted();
+  const batchOf = new Map();
+  for (const batch of Array.isArray(batches) ? batches : [])
+    for (const file of batch) if (!batchOf.has(file)) batchOf.set(file, batch);
+  const pending = new Map(); // batch -> files with new failures
+  for (const [file, names] of entries) {
+    const batch = batchOf.get(file);
+    if (!batch || names.some(strictKey)) return counted();
+    if (!pending.has(batch)) pending.set(batch, new Set());
+    pending.get(batch).add(file);
+  }
+  if (pending.size > maxBatches)
+    return counted(
+      `new failures in ${pending.size} batches, more than a flaky test makes: not rerun`,
+    );
+  const started = now();
+  const flaky = [];
+  for (const [batch, open] of pending) {
+    for (let attempt = 1; open.size; attempt++) {
+      if (attempt > attempts)
+        return counted(
+          `${[...open].join(', ')} failed again on all ${attempts} reruns of its batch`,
+        );
+      if (now() - started >= budgetMs || now() >= deadline)
+        return counted('no time left to rerun the batch');
+      const summary = rerun(batch)?.summary;
+      const again = summary?.failures;
+      const cut =
+        !isRecord(summary) ||
+        !(summary.tests > 0) ||
+        !isRecord(again) ||
+        Object.entries(again).some(
+          ([file, names]) =>
+            !batch.includes(file) ||
+            !Array.isArray(names) ||
+            names.some(strictKey),
+        );
+      if (cut)
+        return counted(
+          `a rerun of the batch of ${[...open].join(', ')} was cut short`,
+        );
+      const repeated = newFailures(again, base);
+      const elsewhere = Object.keys(repeated).filter((file) => !open.has(file));
+      if (elsewhere.length)
+        return counted(
+          `a rerun of the batch of ${[...open].join(', ')} failed ${elsewhere.join(', ')} instead`,
+        );
+      for (const file of [...open]) {
+        if (repeated[file]) continue;
+        flaky.push({
+          file,
+          tests: fresh[file].map(bareKey),
+          passed_on_rerun: attempt,
+        });
+        open.delete(file);
+      }
+    }
+  }
+  return { fresh: {}, flaky, note: '' };
 }
 
 /** The new failures with their first error lines, for the report. */
@@ -306,17 +442,32 @@ export function unitGate(dir, root, head, platform = process.platform) {
       seconds: seconds(),
       tail: `the branch rerun of ${failing.join(', ')} gave no summary:\n${base.output.split('\n').slice(-20).join('\n')}`,
     };
-  const fresh = newFailures(failures, base?.summary.failures ?? {});
+  const shared = newFailures(failures, base?.summary.failures ?? {});
+  // Fork: a new failure that a rerun of its batch does not repeat is flaky.
+  const { fresh, flaky, note } = excuseFlaky(
+    shared,
+    merged.summary.batches,
+    (files) =>
+      batchedUnitRun(dir, files, {
+        together: true,
+        timeoutMs: FLAKY_RUN_TIMEOUT_MS,
+      }),
+    {
+      base: base?.summary.failures ?? {},
+      deadline: started + FLAKY_DEADLINE_MS,
+    },
+  );
   const pass = !Object.keys(fresh).length;
   return {
     ...gate,
     pass,
     seconds: seconds(),
     // Named in the report either way, so a person sees what was tolerated.
-    also_failing_on_branch: failing.filter((file) => !fresh[file]),
+    also_failing_on_branch: failing.filter((file) => !shared[file]),
+    ...(flaky.length ? { flaky } : {}),
     tail: pass
       ? ''
-      : `new failures (they pass on the branch):\n${JSON.stringify(describeFailures(fresh, errors), null, 1).slice(0, 4000)}`,
+      : `new failures (they pass on the branch${note ? `; ${note}` : ''}):\n${JSON.stringify(describeFailures(fresh, errors), null, 1).slice(0, 4000)}`,
   };
 }
 
@@ -567,7 +718,7 @@ export function formatReport(report) {
     out.push('', '### Gates', '');
     for (const g of report.gates)
       out.push(
-        `- ${g.pass ? 'PASS' : 'FAIL'} ${g.name}${g.tests === undefined ? '' : ` (${g.tests} tests)`} (${g.seconds}s)${g.also_failing_on_branch?.length ? `; failing on the branch too, so not counted: ${g.also_failing_on_branch.map((f) => `\`${f}\``).join(', ')}` : ''}`,
+        `- ${g.pass ? 'PASS' : 'FAIL'} ${g.name}${g.tests === undefined ? '' : ` (${g.tests} tests)`} (${g.seconds}s)${g.also_failing_on_branch?.length ? `; failing on the branch too, so not counted: ${g.also_failing_on_branch.map((f) => `\`${f}\``).join(', ')}` : ''}${g.flaky?.length ? `; flaky (passed when its batch ran again), so not counted: ${g.flaky.map(({ file, passed_on_rerun }) => `\`${file}\` (rerun ${passed_on_rerun})`).join(', ')}` : ''}`,
       );
     for (const g of report.gates.filter((x) => !x.pass))
       out.push(
