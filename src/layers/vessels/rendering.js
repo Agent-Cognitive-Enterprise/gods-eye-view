@@ -49,12 +49,18 @@ import {
   nonVesselKind,
   vesselCategory,
   vesselKind,
+  vesselShape,
 } from '../../data/vesselTypes.js';
 import {
   nonVesselSprite,
   VESSEL_SPRITE_HULL_FILL,
   vesselSprite,
 } from '../../data/vesselSprites.js';
+import {
+  registerVesselViews,
+  vesselViewQuadDiameterM,
+  vesselViewRef,
+} from '../../data/vesselViews.js';
 import {
   cssMetersPerPixel,
   iconDrawnPx,
@@ -466,6 +472,7 @@ export function createRendering({
     advanceSpriteFocus,
     focusAlphaNeedsWrite,
     spriteFocusAtRest,
+    nearFarScalarValueAtDistance,
   } = services.focus;
   const {
     holdContinuousRender,
@@ -504,12 +511,22 @@ export function createRendering({
     iconMotion = capabilities?.has('motionSegments') === true;
     iconTrueSize = capabilities?.has('iconTrueSize') === true;
     segmentsWere = segmentsOn();
+    // On a renderer that draws view sheets a vessel is the view of its
+    // hull from where the eye is, not the flat hull.
+    iconViews = registerVesselViews(
+      drawOf(viewer),
+      capabilities,
+      services.fleet?.resolveAsset,
+    );
     const set = drawOf(viewer).icons({
       id: `ais-vessels:${++instances}`,
       // Translucent, as its billboards were: overlapping chevrons keep
       // their outlines rather than the first one's fill.
       blend: 'translucent',
       horizonCull: true,
+      // Toward the horizon a vessel shrinks and fades, as an aircraft does
+      // (the renderer's defaults, which are the aircraft sets').
+      recede: {},
       drawOrder: spriteDrawOrder?.('ais') ?? 0,
       ...(iconMotion ? { motionClock: motionClock(segmentsWere) } : null),
     });
@@ -525,6 +542,8 @@ export function createRendering({
   // segments on its own clock or supports GPU smooth-max true-size handoffs.
   let iconSet = null;
   let iconMotion = false;
+  // Whether a vessel's icon is drawn from the vessel view sheet.
+  let iconViews = false;
   let iconTrueSize = false;
   // Whether the icons last moved on the renderer's clock.
   let segmentsWere = false;
@@ -621,6 +640,7 @@ export function createRendering({
     state.icons?.dispose();
     state.icons = null;
     iconSet = null;
+    iconViews = false;
     iconMotion = false;
     iconTrueSize = false;
     iconRecords.clear();
@@ -700,14 +720,13 @@ export function createRendering({
     updateVisibility(true);
   }
 
-  /** World quad diameter (m) matching a vessel hull sprite 1:1 to its 3D length.
-   *  Active only while 3D models are active (`fleetModels.active()`) so vessels
-   *  stay compact symbolic icons when 3D is toggled off or above altitude ceiling.
-   *  A fixed mark (aid, station, platform, beacon) has no hull and keeps its symbol. */
-  function vesselTrueSizeM(record, spec = null, { force = false } = {}) {
+  /** World quad diameter (m) matching a vessel hull sprite 1:1 to its 3D length
+   *  (the view sheet's subject when it draws a view, else the flat hull),
+   *  3D models on or off, as an aircraft's. A fixed mark (aid, station,
+   *  platform, beacon) has no hull and keeps its symbol. */
+  function vesselTrueSizeM(record, spec = null) {
     if (!iconTrueSize || isFixedMark(record) || record.virtual === true)
       return 0;
-    if (!force && !fleetModels?.active?.()) return 0;
     const visual = getVisual(record);
     const specKey = `${record.type}|${record.mmsi}|${record.length}|${record.beam}|${record.name}`;
     let resolved = spec ?? modelItems.get(record.id)?.spec ?? null;
@@ -729,7 +748,16 @@ export function createRendering({
         : Number(record.length) > 0
           ? Number(record.length)
           : 0;
-    return lengthM > 0 ? lengthM / VESSEL_SPRITE_HULL_FILL : 0;
+    if (!(lengthM > 0)) return 0;
+    if (iconViews) {
+      const viewM = vesselViewQuadDiameterM(
+        vesselShape(record.type),
+        vesselKind(record.type),
+        lengthM,
+      );
+      if (viewM > 0) return viewM;
+    }
+    return lengthM / VESSEL_SPRITE_HULL_FILL;
   }
 
   /** The icon item a record draws, as it now is. */
@@ -757,6 +785,11 @@ export function createRendering({
       pos: plan?.pos ?? visual.position,
       image: shipIcon(record),
       size: [SHIP_ICON_PX, SHIP_ICON_PX],
+      // A view lies flat on the water: it is picked by its upright square,
+      // as an aircraft's view is.
+      ...(iconViews && !recordClass(record).kind
+        ? { pickProxy: { size: [SHIP_ICON_PX, SHIP_ICON_PX] } }
+        : {}),
       // Tinted by type; selection changes neither the colour nor the size.
       color: shipTint(record),
       scale: shipScale(record),
@@ -867,17 +900,24 @@ export function createRendering({
   }
 
   /**
-   * The sprite a vessel is drawn as: the white hull of its kind
-   * (`vesselKind`), bow up so the row's course turns it to its heading, or
-   * for a record that is not a vessel its own mark (`nonVesselSprite`). The
-   * layer tints it (`shipTint`), so each shape takes one icon-atlas slot.
+   * The sprite a vessel is drawn as: on a renderer that draws view sheets,
+   * the view of its kind's hull (`vesselKind`) from where the eye is
+   * (`vesselViews.js`), with the flat hull to fall back on; else the flat
+   * white hull, bow up so the row's course turns it to its heading. A record
+   * that is not a vessel draws its own mark (`nonVesselSprite`) either way.
+   * The layer tints it (`shipTint`).
    * @param {Object} record - Vessel record.
-   * @returns {string} SVG data URL.
+   * @returns {string|{views: string, first: number, fallback: string}} SVG
+   *   data URL, or a view of the vessel sheet.
    */
 
   function shipIcon(record) {
     const mark = recordClass(record).kind;
-    return mark ? nonVesselSprite(mark) : vesselSprite(vesselKind(record.type));
+    if (mark) return nonVesselSprite(mark);
+    const kind = vesselKind(record.type);
+    return iconViews
+      ? vesselViewRef(vesselShape(record.type), kind)
+      : vesselSprite(kind);
   }
 
   /**
@@ -904,14 +944,27 @@ export function createRendering({
   let modelItems = new Map();
   let spareItems = new Map();
   let modelCandidatesAtMs = -Infinity;
-  let wasModelsActive = false;
+
+  /**
+   * Once the fleet set has loaded, draw each vessel's icon again: one with no
+   * reported length takes its true size from its model's typical length,
+   * which it lacked until then (3D models on or off). One pass.
+   */
+  function resizeForFleet() {
+    if (!iconTrueSize || !state.icons) return;
+    for (const record of state.records.all) syncRecordIcon(record);
+    governorRequestRender('ais-vessels-fleet');
+  }
 
   function ensureModels(viewer) {
     const fleet = services.fleet;
     if (!viewer || fleetModels || !fleet?.policy) return;
-    loadFleetModelSet({ resolveAsset: fleet.resolveAsset }).catch(() => {
-      /* models stay off; vessels keep their icons */
-    });
+    loadFleetModelSet({ resolveAsset: fleet.resolveAsset }).then(
+      resizeForFleet,
+      () => {
+        /* models stay off; vessels keep their icons */
+      },
+    );
     fleetModels = createFleetModelLayer({
       viewer,
       display: fleet.display,
@@ -957,7 +1010,7 @@ export function createRendering({
     item.position = getVisual(record).waterline;
     // A fixed mark (an aid, platform or beacon) does not turn to a heading.
     item.headingDeg = item.spec?.fixed ? 0 : vesselCourseDeg(record);
-    item.trueSizeM = vesselTrueSizeM(record, item.spec, { force: true });
+    item.trueSizeM = vesselTrueSizeM(record, item.spec);
     item.symPx = SHIP_ICON_PX * shipScale(record);
     item.symScaleCurve = VESSEL_SCALE_BY_DISTANCE;
     item.show = record.id !== state.cockpitSubjectId && seenYet(record);
@@ -1013,23 +1066,12 @@ export function createRendering({
     if (!fleetModels) return;
     const active = fleetModels.active();
     if (!active) {
-      const flipped = wasModelsActive;
-      wasModelsActive = false;
       if (modelItems.size) {
         modelItems.clear();
         fleetModels.frame(modelItems, performance.now());
         for (const record of state.records.all) handBackVisual(record);
       }
-      if (flipped && iconTrueSize) {
-        for (const record of state.records.all) syncRecordIcon(record);
-      }
       return;
-    }
-    if (!wasModelsActive && iconTrueSize) {
-      wasModelsActive = true;
-      for (const record of state.records.all) syncRecordIcon(record);
-    } else {
-      wasModelsActive = true;
     }
     const set = fleetModelSet();
     const now = performance.now();
@@ -1788,8 +1830,14 @@ export function createRendering({
         continue;
       const pose = state.viewer ? findCamera(state.viewer)?.pose() : null;
       const viewportHeight = Number(canvasOf(state.viewer)?.clientHeight) || 0;
-      let widthPx = item.size[0] * (item.scale ?? 1);
-      let heightPx = item.size[1] * (item.scale ?? 1);
+      // The sprite's size as drawn at its range from the eye: its scale by
+      // distance, then grown to the hull's true size when that is larger.
+      const cameraDistance = cameraDistanceFor(position);
+      const rangeScale =
+        nearFarScalarValueAtDistance?.(item.scaleByDistance, cameraDistance) ??
+        1;
+      let widthPx = item.size[0] * (item.scale ?? 1) * rangeScale;
+      let heightPx = item.size[1] * (item.scale ?? 1) * rangeScale;
       if (item.trueSizeM > 0 && pose && viewportHeight > 0) {
         const mpp = cssMetersPerPixel(pose, position, viewportHeight);
         if (mpp > 0) {
@@ -1801,7 +1849,7 @@ export function createRendering({
         // Hidden/far-side icons still finish any pending release so the active
         // count remains truthful and they cannot reappear with stale dim alpha.
         screenPosition: visual.visible ? screenPositionFor(position) : null,
-        cameraDistance: cameraDistanceFor(position),
+        cameraDistance,
         nowMs,
         target,
         params,

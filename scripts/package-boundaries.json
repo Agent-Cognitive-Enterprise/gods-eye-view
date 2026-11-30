@@ -2560,7 +2560,9 @@
       "src/data/openVesselPhoto.js",
       "src/data/viewSheet.js",
       "src/renderPace.js",
-      "src/data/spriteOrder.js"
+      "src/data/spriteOrder.js",
+      "src/data/vesselViews.js",
+      "src/data/vesselViews.json"
     ],
     "external": ["cesium", "kdbush"]
   },
@@ -5891,6 +5893,8 @@
       "src/data/satelliteDotArt.js",
       "src/data/satelliteViews.json",
       "src/layers/satellites/viewSprites.js",
+      "src/data/vesselViews.js",
+      "src/data/vesselViews.json",
       "src/layers/airsea/visibility.js",
       "src/layers/airsea/reveal.js",
       "src/airsea/cellShare.js",
@@ -6831,6 +6835,8 @@
       "src/data/satelliteDotArt.js",
       "src/data/satelliteViews.json",
       "src/layers/satellites/viewSprites.js",
+      "src/data/vesselViews.js",
+      "src/data/vesselViews.json",
       "src/layers/airsea/visibility.js",
       "src/airsea/cellShare.js",
       "src/layers/airsea/anomalies.js",
@@ -8852,7 +8858,17 @@
       "src/data/vesselSprites.js",
       "src/data/vesselSpriteArt.js",
       "src/data/aircraftIcons.js",
-      "src/data/aircraftIconArt.js"
+      "src/data/aircraftIconArt.js",
+      "src/data/aircraftViews.js",
+      "src/data/aircraftViews.json",
+      "src/data/transitViews.js",
+      "src/data/transitViews.json",
+      "src/data/iconTrueSize.js",
+      "src/data/satelliteViews.js",
+      "src/data/satelliteViews.json",
+      "src/data/satelliteDotArt.js",
+      "src/data/vesselViews.js",
+      "src/data/vesselViews.json"
     ],
     "external": []
   },
