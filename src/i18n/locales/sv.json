@@ -3782,6 +3782,7 @@
   "{n} d ago": "för {n} d sedan",
   "{n} m": "{n} m",
   "{n} km": "{n} km",
+  "updated {age}": "uppdaterad {age}",
   "Selected on the map": "Valt på kartan",
   "Close card": "Stäng kortet",
   "{n}% flown": "{n} % flugen",

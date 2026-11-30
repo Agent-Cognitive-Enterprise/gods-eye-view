@@ -50,7 +50,7 @@ import { formatQuantity } from './unitLabels.js';
 import { createSpeechPlayer } from '../voice/localAudio.js';
 import { isTrackingClickGesture } from '../data/trackingClickGesture.js';
 import { FEED_LABELS } from './feedLabels.js';
-import { rootClassSwitch } from './rail/rootClass.js';
+import { rootClassSwitch } from '../fork/rootClassSwitch.js';
 import {
   cableRouteIndex,
   cableRouteTargets,

@@ -6204,6 +6204,7 @@
       "src/voice/localProtocol.js",
       "src/voice/localAudio.js",
       "src/ui/intelConsole.js",
+      "src/fork/rootClassSwitch.js",
       "src/ui/fastIntelPanel.js",
       "src/ui/fastIntelPresentation.js",
       "src/ui/stores/fastIntel.js",

@@ -3685,6 +3685,7 @@
   "{n} d ago": "{n} 天前",
   "{n} m": "{n} m",
   "{n} km": "{n} km",
+  "updated {age}": "更新於 {age}",
   "Selected on the map": "地圖上的選中項",
   "Close card": "關閉卡片",
   "{n}% flown": "已飛 {n}%",

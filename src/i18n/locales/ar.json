@@ -4170,6 +4170,7 @@
   "{n} d ago": "قبل {n} يوم",
   "{n} m": "{n} م",
   "{n} km": "{n} كم",
+  "updated {age}": "حُدّث {age}",
   "Selected on the map": "المحدد على الخريطة",
   "Close card": "إغلاق البطاقة",
   "{n}% flown": "قُطع {n}%",

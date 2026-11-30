@@ -10,8 +10,13 @@ import { geoidHeight } from '../../data/geoid.js';
 import { bindFakeDraw } from '../../testSupport/fakeDrawPort.mjs';
 import { fakeCameraPort } from '../../testSupport/fakeCameraPort.mjs';
 import { fakeSceneFrame } from '../../testSupport/fakeCesiumScene.mjs';
-import { createTeleGeographySubmarineCableLayer } from '../../data/telegeographySubmarineCables.js';
+import { createBundledCableSource } from './bundledSource.js';
+import { createApplicationCables } from '../../app/layers/submarineCables.js';
 import { cableLinesDrape } from './surface.js';
+
+// As upstream's cable test defines it, since its test-only shim is gone.
+const createTeleGeographySubmarineCableLayer = (options = {}) =>
+  createApplicationCables({ source: createBundledCableSource(), ...options });
 
 const CABLE = {
   type: 'Feature',
@@ -64,9 +69,9 @@ async function loaded({ globeVisible, landing = [LANDING] } = {}) {
         };
       },
     },
-    mapStackEventTarget: {
-      addEventListener: (name, fn) => listeners.set(name, fn),
-      removeEventListener: (name) => listeners.delete(name),
+    subscribeMapStack: (fn) => {
+      listeners.set('gev:map-stack-changed', fn);
+      return () => listeners.delete('gev:map-stack-changed');
     },
     sweepClock: () => 0,
   });

@@ -10,7 +10,28 @@ import {
   htmlToText,
   parseDescriptionFields,
 } from '../../../src/layers/ghostMaps/records.js';
-import { parseKmlCoordinates } from '../../../src/layers/ghostMaps/kml.js';
+
+/**
+ * `lon,lat[,alt] lon,lat ...` → [[lon, lat], ...]; invalid tuples are dropped.
+ * A copy of the GhostMaps layer's own reader (src/layers/ghostMaps/kml.js),
+ * which upstream keeps private.
+ */
+function parseKmlCoordinates(value) {
+  const out = [];
+  for (const tuple of String(value ?? '')
+    .trim()
+    .split(/\s+/)) {
+    const [lon, lat] = tuple.split(',').map(Number);
+    if (
+      Number.isFinite(lon) &&
+      Number.isFinite(lat) &&
+      Math.abs(lat) <= 90 &&
+      Math.abs(lon) <= 180
+    )
+      out.push([lon, lat]);
+  }
+  return out;
+}
 
 export const MAX_KML_BYTES = 64 * 1024 * 1024;
 export const MAX_PLACEMARKS = 20_000;

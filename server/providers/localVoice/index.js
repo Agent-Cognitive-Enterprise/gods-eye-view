@@ -5,10 +5,29 @@
 // local process. Microphone audio and commands are accepted from this machine
 // only; speech synthesis (narration) may serve any viewer, one job at a time.
 
-import { readRequestBodyCapped } from '../common/request.js';
 import { GEV_REALTIME_TOOLS } from '../openai/tools.js';
 import { claimForeground, releaseForeground } from '../intel/llmGate.js';
 import { isLocalMutation } from '../intel/index.js';
+
+/**
+ * A request body as bytes, with a hard byte cap; throws
+ * `{ code: 'BODY_TOO_LARGE' }` past it. Audio is binary, so not the text
+ * reader in ../common/request.js (upstream removed its byte reader).
+ */
+async function readRequestBodyCapped(req, maxBytes) {
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of req) {
+    total += chunk.length;
+    if (total > maxBytes) {
+      const err = new Error('Request body too large');
+      err.code = 'BODY_TOO_LARGE';
+      throw err;
+    }
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
 
 /** No Origin (same-origin GET-less tools) or one naming this host. */
 function sameOrigin(req) {

@@ -3879,6 +3879,7 @@
   "{n} d ago": "há {n} d",
   "{n} m": "{n} m",
   "{n} km": "{n} km",
+  "updated {age}": "atualizado {age}",
   "Selected on the map": "Selecionado no mapa",
   "Close card": "Fechar cartão",
   "{n}% flown": "{n}% percorrido",

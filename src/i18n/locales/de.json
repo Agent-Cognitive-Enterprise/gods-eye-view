@@ -3782,6 +3782,7 @@
   "{n} d ago": "vor {n} T.",
   "{n} m": "{n} m",
   "{n} km": "{n} km",
+  "updated {age}": "aktualisiert {age}",
   "Selected on the map": "Auf der Karte ausgewählt",
   "Close card": "Karte schließen",
   "{n}% flown": "{n} % geflogen",

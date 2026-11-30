@@ -3685,6 +3685,7 @@
   "{n} d ago": "{n}日前",
   "{n} m": "{n} m",
   "{n} km": "{n} km",
+  "updated {age}": "{age}に更新",
   "Selected on the map": "地図上で選択中",
   "Close card": "カードを閉じる",
   "{n}% flown": "{n}%飛行済み",

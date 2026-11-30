@@ -63,7 +63,7 @@ test('the AUTOPILOT tab is the one Autopilot icon, and shows when it runs', () =
 });
 
 test('the root classes follow the mode and go with the console', async () => {
-  const { rootClassSwitch } = await import('./rail/rootClass.js');
+  const { rootClassSwitch } = await import('../fork/rootClassSwitch.js');
   const classes = new Set();
   const doc = {
     documentElement: {

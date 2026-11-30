@@ -154,7 +154,9 @@ export function createApplicationCatalog({
     const forkAbsent = forkEngineWanted()
       ? null
       : new Set(FORK_ENGINE_LAYER_IDS);
-    if (forkAbsent) metadata = metadata.filter(({ id }) => !forkAbsent.has(id));
+    const metadata = forkAbsent
+      ? APPLICATION_LAYER_METADATA.filter(({ id }) => !forkAbsent.has(id))
+      : APPLICATION_LAYER_METADATA;
     const catalog = createLayerCatalog(
       [
         createBhoteKoshiEventLayer(),
@@ -288,7 +290,7 @@ export function createApplicationCatalog({
           feed: sources.firms,
         }),
       ],
-      APPLICATION_LAYER_METADATA,
+      metadata,
     );
     return Object.freeze({
       ...catalog,
