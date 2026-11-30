@@ -58,7 +58,9 @@
     "{speed} {direction}",
     "3D",
     "{utc} UTC",
-    "UTC"
+    "UTC",
+    "FL{n}",
+    "2–10%"
   ],
   "de": [
     "1090 MHz",
@@ -82,7 +84,6 @@
     "CC BY 4.0",
     "CCTV",
     "CHAT",
-    "COCKPIT",
     "CRS {value}°",
     "CRT",
     "Chat",
@@ -127,7 +128,6 @@
     "Los Angeles",
     "MIL",
     "MINI",
-    "MISSION",
     "MM",
     "MONITOR",
     "Metal",
@@ -147,7 +147,6 @@
     "Normal",
     "OK",
     "ORBIT",
-    "ORBIT · ",
     "Oldies",
     "OpenStreetMap + optional Google Maps Places",
     "Operator",
@@ -187,7 +186,6 @@
     "START",
     "STATION",
     "STATUS",
-    "STATUS · ",
     "STD",
     "SW",
     "SYNC",
@@ -276,7 +274,6 @@
     "Squawk {code}",
     "Signal",
     "Magnitude",
-    "Live · {age}",
     "{n} m",
     "{n} km",
     "Squawk",
@@ -329,7 +326,11 @@
     "Server",
     "{value} h",
     "{value} min",
-    "{value} ms"
+    "{value} ms",
+    "FL{n}",
+    "Position",
+    "Codes",
+    "{value} km²"
   ],
   "es": [
     "1 min/s",
@@ -503,7 +504,6 @@
     "Mach",
     "Squawk {code}",
     "{n} acres",
-    "Inspector",
     "{n} m",
     "{n} km",
     "Squawk",
@@ -543,7 +543,13 @@
     "CPU {before} → {after}",
     "{value} h",
     "{value} min",
-    "{value} ms"
+    "{value} ms",
+    "2–10%",
+    "< 2%",
+    "> 10%",
+    "FL{n}",
+    "Inspector scope|Total",
+    "{value} km²"
   ],
   "fr": [
     "1 min/s",
@@ -571,18 +577,13 @@
     "Bus",
     "CAL {value}",
     "CAL · {badge}",
-    "CALIBRATION",
     "CARGO",
     "CAUSE",
     "CC BY 4.0",
     "CCTV",
-    "CCTV OFF",
-    "CCTV ON",
     "CHAT",
-    "COCKPIT",
     "COMMERCIAL",
     "CONTACT",
-    "CONTACTS",
     "CONTACTS · 250 KM",
     "CRS {value}°",
     "CRT",
@@ -629,7 +630,6 @@
     "MIC",
     "MIL",
     "MINI",
-    "MISSION",
     "MM",
     "Monorail",
     "MSG/S",
@@ -835,7 +835,17 @@
     "CPU {before} → {after}",
     "{value} h",
     "{value} min",
-    "{value} ms"
+    "{value} ms",
+    "Codes",
+    "FL{n}",
+    "Image",
+    "Inspector scope|Total",
+    "Pages",
+    "Position",
+    "Projection",
+    "Volume, {percent}",
+    "{n} stations",
+    "{value} km²"
   ],
   "it": [
     "1 min/s",
@@ -866,11 +876,8 @@
     "CAL · {badge}",
     "CARGO",
     "CCTV",
-    "CCTV OFF",
-    "CCTV ON",
     "CH {index} / {total}",
     "CHAT",
-    "COCKPIT",
     "CRS {value}°",
     "CRT",
     "Chat",
@@ -941,7 +948,6 @@
     "RADIO",
     "REC",
     "RESET",
-    "RESET CAL",
     "Radio",
     "Reggae",
     "Rock",
@@ -1099,7 +1105,14 @@
     "Server",
     "{value} h",
     "{value} min",
-    "{value} ms"
+    "{value} ms",
+    "FL{n}",
+    "2–10%",
+    "< 2%",
+    "> 10%",
+    "{n} areas",
+    "Volume, {percent}",
+    "{value} km²"
   ],
   "ja": [
     "1090 MHz",
@@ -1187,7 +1200,12 @@
     "UTC",
     "{fps} fps",
     "AI",
-    "CPU {before} → {after}"
+    "CPU {before} → {after}",
+    "FL{n}",
+    "< 2%",
+    "2–10%",
+    "> 10%",
+    "{value} km²"
   ],
   "pt": [
     "1 min/s",
@@ -1291,7 +1309,6 @@
     "STARLINK ···",
     "STARLINK ⚠",
     "STATUS",
-    "STATUS · ",
     "Sahel",
     "Sentinel-2",
     "Sentinel-2 via HLS",
@@ -1410,7 +1427,14 @@
     "CPU {before} → {after}",
     "{value} h",
     "{value} min",
-    "{value} ms"
+    "{value} ms",
+    "2–10%",
+    "< 2%",
+    "> 10%",
+    "FL{n}",
+    "Inspector scope|Total",
+    "Volume, {percent}",
+    "{value} km²"
   ],
   "ru": [
     "1900–1945",
@@ -1457,7 +1481,11 @@
     "{kind} {name}",
     "3D",
     "{utc} UTC",
-    "UTC"
+    "UTC",
+    "FL{n}",
+    "< 2%",
+    "2–10%",
+    "> 10%"
   ],
   "sv": [
     "STATION",
@@ -1479,7 +1507,6 @@
     "▲ {frp} MW",
     "{value} KM",
     "{value} KM/S",
-    "STATUS · ",
     "DESTINATION",
     "STATUS",
     "T minus {seconds}",
@@ -1516,7 +1543,6 @@
     "DEST ---°",
     "TEMP",
     "RADIO",
-    "COCKPIT",
     "Layout",
     "Minimal",
     "Scope",
@@ -1626,7 +1652,6 @@
     "Squawk {code}",
     "Signal",
     "{n} acres",
-    "Live · {age}",
     "{n} m",
     "{n} km",
     "storm",
@@ -1676,7 +1701,11 @@
     "Server",
     "{value} h",
     "{value} min",
-    "{value} ms"
+    "{value} ms",
+    "FL{n}",
+    "Position",
+    "{n} stations",
+    "{value} km²"
   ],
   "uk": [
     "1900–1945",
@@ -1717,7 +1746,11 @@
     "{kind} {name}",
     "3D",
     "{utc} UTC",
-    "UTC"
+    "UTC",
+    "FL{n}",
+    "< 2%",
+    "2–10%",
+    "> 10%"
   ],
   "zh-CN": [
     "1090 MHz",
@@ -1804,7 +1837,11 @@
     "{n} hPa",
     "3D",
     "UTC",
-    "CPU {before} → {after}"
+    "CPU {before} → {after}",
+    "FL{n}",
+    "< 2%",
+    "2–10%",
+    "> 10%"
   ],
   "zh-Hant": [
     "1090 MHz",
@@ -1891,13 +1928,16 @@
     "{n} hPa",
     "3D",
     "UTC",
-    "CPU {before} → {after}"
+    "CPU {before} → {after}",
+    "FL{n}",
+    "< 2%",
+    "2–10%",
+    "> 10%"
   ],
   "he": [
     "{speed} kn",
     "GEO",
     "SAR",
-    "EARTH WATCH",
     "CRT",
     "NVG",
     "FLIR",
@@ -1956,7 +1996,6 @@
     "CCTV",
     "S2 GhostMaps",
     "Street Level",
-    "STREET LEVEL",
     "km/h",
     "mph",
     "hPa",
@@ -2010,6 +2049,8 @@
     "3D",
     "KT",
     "{utc} UTC",
-    "UTC"
+    "UTC",
+    "FL{n}",
+    "2–10%"
   ]
 }

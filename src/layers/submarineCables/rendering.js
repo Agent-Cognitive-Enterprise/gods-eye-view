@@ -4,7 +4,7 @@ import { horizonFrom } from '../../geo/horizon.js';
 import { densifyRhumb } from '../../geo/rhumb.js';
 import { distance, toDegrees, toRadians } from '../../geo/vector.js';
 import { geoidHeight } from '../../data/geoid.js';
-import { cssColor } from '../../render/color.js';
+import { cssColor, withAlpha } from '../../render/color.js';
 import {
   cameraOf,
   canvasOf,
@@ -23,27 +23,29 @@ import { featureLabel, featureReference, geometryParts } from './geometry.js';
 import { cableLinesDrape } from './surface.js';
 import { cablePinImage } from './pin.js';
 import {
+  BASE_CABLE_COLOR,
+  BASE_LANDING_COLOR,
   CABLE_LAYER_ID,
   CABLE_LINE_GRANULARITY_M,
   CABLE_PIN_SIZE_PX,
   CABLE_PIN_SIZES,
 } from './policy.js';
 
+const CABLE_RGBA = cssColor(BASE_CABLE_COLOR);
+const LANDING_RGBA = cssColor(BASE_LANDING_COLOR);
+
 /**
  * The layer's draw sets start with this; each layer has its own
  * (`submarine-cables:1:lines`, …), so several can share a renderer. Picks
  * name them as `Hit.set`.
  */
-export const CABLE_SET_PREFIX = 'submarine-cables';
+const CABLE_SET_PREFIX = 'submarine-cables';
 let layers = 0;
 
 const BLACK_OUTLINE = [0, 0, 0, 0.65];
 
 /** A polygon's edges are placed along rhumb lines a degree apart at most. */
 const POLYGON_GRANULARITY_M = (6378137 * Math.PI) / 180;
-
-/** A renderer colour with its alpha replaced. */
-const withAlpha = (color, alpha) => [color[0], color[1], color[2], alpha];
 
 /** A feature's CSS colour property, or null when absent or unreadable. */
 const propColor = (value) =>
@@ -211,17 +213,9 @@ export function createRendering({ state }) {
   }
 
   /**
-   * Clear the draw sets and forget the built items. Hiding them is NOT
-   * enough: thousands of hidden lines and markers keep costing memory long
-   * after the user toggled the layer off — that is the "everything gets
-   * sluggish after I turn layers off" report. The fetched JSON stays
-   * cached, so the next enable rebuilds without a network round trip or a
-   * re-parse.
-   */
-
-  /**
-   * Forget what was drawn; `clearSets: false` (destroy, where `detach`
-   * disposes the sets next) leaves the sets alone.
+   * Clear the draw sets and forget the built items. Hidden items still cost memory. The
+   * fetched JSON stays cached, so the next enable rebuilds without a fetch or re-parse.
+   * `clearSets: false` leaves the sets for detach to dispose during destroy.
    */
   function releaseDrawing({ clearSets = true } = {}) {
     state._referenceRecords = [];
@@ -278,7 +272,7 @@ export function createRendering({ state }) {
    */
   function buildFeatures(features, kind, out) {
     const cable = kind === 'cable';
-    const baseColor = cssColor(cable ? state.cableColor : state.landingColor);
+    const baseColor = cable ? CABLE_RGBA : LANDING_RGBA;
     // Fork: on the terrain globe the lines that follow the set's surface
     // are not draped (cableLinesDrape).
     const drape = cableLinesDrape(state._clampTo);
