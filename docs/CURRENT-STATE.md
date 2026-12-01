@@ -981,8 +981,11 @@ position: an item without a photo (an aircraft without photo, route or model
 included) gets a close-up map (`CloseUpMap.vue`), drawn on one canvas from
 OpenFreeMap's vector tiles in the app's dark or light toner style (`src/ui/cardMap.js`,
 `src/ui/cardMapStyle.js`), with the item's mark glowing in the accent colour
-and "© OpenStreetMap contributors · © OpenMapTiles" at its top. The
-top-corner Light map button switches the close-up and map-backed pins together.
+and "© OpenStreetMap contributors · © OpenMapTiles" at its top. Hazard cards
+(earthquakes, FIRMS, fire perimeters and cyclones) draw Esri World Imagery
+or the map sources' `cardImagery`. With `cardImagery: null` they use the
+vector map. The top-corner Light map button switches the vector close-up and
+map-backed pins together.
 Dark is the default and the browser keeps the selected style. Its tiles
 come through the OpenFreeMap owner the traffic layer and outlines share; each
 is painted once as it loads, and a map whose tiles cannot be read stays plain
@@ -1444,13 +1447,16 @@ after enough movement to change the footprint, with a minimum interval between
 captures (`SatelliteGroundView.vue`). A
 vessel shows its Open Vessel Photos photo, a satellite the ground beneath it
 from Esri World Imagery with World Boundaries and Places labels over it
-(`SatelliteGroundView.vue`). The ground view stands back so the swath, drawn
-to scale as a faint 1 px circle, takes about 45% of the image's width
+(`SatelliteGroundView.vue`; an app's map sources can name other imagery, or
+none, as `cardImagery`; with none, the view shows only its label (place name and coordinates),
+with no map, point, swath or credit). The ground view stands back so the swath,
+drawn to scale as a faint 1 px circle, takes about 45% of the image's width
 (`groundFrame` in `src/ui/satelliteSwath.js` picks the tile zoom from the
 swath and the view's width, and scales tiles and circle together); a swath
-too wide to frame even at the widest zoom takes more. Its credit names every
-source in full on a dark strip at its foot, and its top image has a height of
-its own. Like the other previews it starts paused: its rings and readouts move
+too wide to frame even at the widest zoom takes more. Its credit (Esri's names
+every source in full; other imagery shows the credit its map sources give)
+sits on a dark strip at its foot, and its top image has a height of its own.
+Like the other previews it starts paused: its rings and readouts move
 only after Play, and never with reduced motion on. Inclination appears in a figure tile when known.
 More details lists the orbit class under Orbit. The globe, model and cockpit view are drawn by the renderer through its `cardPreviews`
 application hook (`src/render/cesium/cardPreviews.js`), each in a small scene
@@ -1618,8 +1624,12 @@ designator in the callsign, or operator, country or type for aircraft; type or
 destination for ships; the ten largest groups, then other and unknown counts;
 the summary says when a feed reports none of the field) and summarize airborne
 altitude and speed (`stats`: count, min, median, mean, max).
-Both cover all matches, not just the rows returned; voice leaves these two
-tools out, so they reach MCP clients only. Voice offers the same queries next to its app
+Both cover all matches, not just the rows returned. Voice offers these two
+as well: the flights and vessels layers load only around the view, so an
+`analyst_query` beyond the view (anywhere, a region, a far point or a
+destination filter) that finds nothing or is still loading adds
+`loadedAroundView`, which says so and names the exact `aircraft_in_area` or
+`vessels_in_area` call for that area. Voice offers the same queries next to its app
 actions: the session lists them, and the browser runs them through the same
 catalog, loaded on first use. See [tools and the MCP server](TOOLS.md).
 Aircraft altitude-band queries require a reported barometric or geometric altitude
@@ -2109,7 +2119,7 @@ in DATA_SOURCES.
 
 Voice and HUD snapshots use the shared feedState classifier. Analyst follow-ups retain their original data provenance; current-view results append provenance alongside the legacy fields. HUD context and deterministic telemetry include non-nominal feed state.
 
-Analyst records come on demand from each layer's `getAnalystRecords`: flights, military, local ADS-B, vessels, satellites, launches, earthquakes, FIRMS (VIIRS and MODIS, with a `sensor` field), fire perimeters, cyclones, transit, bikeshare, ALPR cameras, mapped installations, datacenters and dams. `analyst_query` counts the whole loaded set (up to 250,000 records per layer; past that `coverage.records` reports `returned`, `total` and `truncated: true` and the result carries `complete: false`). Ranking keeps a top-k and scans in 20,000-row slices that yield to the page and stop when superseded. It refuses unknown fields, operators, units that do not convert (`altitudeM(ft)` converts), wrong-typed values, invalid centres, unknown scope kinds and sort fields with `code` and `allowed`, refuses a follow-up with no previous answer (`NO_RESULT_CONTEXT`) or naming other layers than that answer (`FOLLOW_UP_MISMATCH`), refuses a filter or sort on a field the manifest lists for a layer but its source does not carry (`FIELD_UNAVAILABLE`, from the layer's `getAnalystFields`) instead of counting no matches, and tells `LAYER_OFF`, `NOT_READY` and `FEED_UNAVAILABLE` apart from a real zero (each stated as a fact, never an instruction); by voice, a question about a layer that is off turns that layer on with the request's origin, waits for its first data (at most 8 s) and is asked again, answering with `layersTurnedOn` (`layersStillLoading` when the wait ran out), while other callers get `LAYER_OFF` and the map is unchanged; by voice, a `radius` scope that names a place without a centre is placed by the place search (`placeSearch.geocode`) before the query, and one it cannot place is refused saying the centre can come from `resolve_area` or `search_places`; with a Flights filter set, a voice answer over Flights, and `get_entity_context`, carry `flightsFilter` and a `flightsFilterNote` ("Flights shows only helicopters, airline DAL, so other flights are not counted.") as the result's first field; an analyst answer (by its query, its layers or the Contacts window it reports) also has it in its `summary`, its spoken line (`say`, `src/voice/speech.js`) and first in the card's caveat; when only some layers can answer the result is `partial` with `unanswered` ids. The Contacts-window path applies the same filters, ranking and item shape to one immutable panel snapshot. Each aircraft layer retains at most 20,000 rows; reaching that bound sets `complete: false` and the spoken/card count becomes “At least”, never an exact claim. A superseded query never replaces follow-up memory, while sibling analyst calls from one assistant response do not cancel one another. Items carry `lat`/`lon`; the feed window (earthquakes and FIRMS: last 24 h, or for FIRMS the 24 hours to a snapshot's `at`), the precise scope and any caveat sit in `display`, which is on-screen detail rather than something the model recites. "In view" is a radius around the view centre, not the visible footprint. Satellite distance is ground distance.
+Analyst records come on demand from each layer's `getAnalystRecords`: flights, military, local ADS-B, vessels, satellites, launches, earthquakes, FIRMS (VIIRS and MODIS, with a `sensor` field), fire perimeters, cyclones, transit, bikeshare, ALPR cameras, mapped installations, datacenters and dams. `analyst_query` counts the whole loaded set (up to 250,000 records per layer; past that `coverage.records` reports `returned`, `total` and `truncated: true` and the result carries `complete: false`). Ranking keeps a top-k and scans in 20,000-row slices that yield to the page and stop when superseded. It refuses unknown fields, operators, units that do not convert (`altitudeM(ft)` converts), wrong-typed values, invalid centres, unknown scope kinds and sort fields with `code` and `allowed`, refuses a follow-up with no previous answer (`NO_RESULT_CONTEXT`) or naming other layers than that answer (`FOLLOW_UP_MISMATCH`), refuses a filter or sort on a field the manifest lists for a layer but its source does not carry (`FIELD_UNAVAILABLE`, from the layer's `getAnalystFields`) instead of counting no matches, and tells `LAYER_OFF`, `NOT_READY` and `FEED_UNAVAILABLE` apart from a real zero (each stated as a fact, never an instruction); a queried layer that is off, whether the answer is `LAYER_OFF` or `partial`, is named in `layersOff` with `turnOn` saying which calls turn it on, and the map is unchanged; with `enableLayers: true` the query turns those layers on with the request's origin, waits for their first data (at most 8 s) and is asked again, answering with `layersTurnedOn` (`layersStillLoading` when the wait ran out, `layersNotTurnedOn` when one could not be); by voice, a `radius` scope that names a place without a centre is placed by the place search (`placeSearch.geocode`) before the query, and one it cannot place is refused saying the centre can come from `resolve_area` or `search_places`; with a Flights filter set, a voice answer over Flights, and `get_entity_context`, carry `flightsFilter` and a `flightsFilterNote` ("Flights shows only helicopters, airline DAL, so other flights are not counted.") as the result's first field; an analyst answer (by its query, its layers or the Contacts window it reports) also has it in its `summary`, its spoken line (`say`, `src/voice/speech.js`) and first in the card's caveat; when only some layers can answer the result is `partial` with `unanswered` ids. The Contacts-window path applies the same filters, ranking and item shape to one immutable panel snapshot. Each aircraft layer retains at most 20,000 rows; reaching that bound sets `complete: false` and the spoken/card count becomes “At least”, never an exact claim. A superseded query never replaces follow-up memory, while sibling analyst calls from one assistant response do not cancel one another. Items carry `lat`/`lon`; the feed window (earthquakes and FIRMS: last 24 h, or for FIRMS the 24 hours to a snapshot's `at`), the precise scope and any caveat sit in `display`, which is on-screen detail rather than something the model recites. "In view" is a radius around the view centre, not the visible footprint. Satellite distance is ground distance.
 
 Contacts nearest-aircraft follow-ups retain the snapshot's distance basis even
 after the camera moves. An explicit new scope replaces that basis. Provider
@@ -2476,6 +2486,17 @@ viewsheds, save-gated direct-manipulation calibration, `viewshed`/`adjust` voice
 actions, shared-floor E/N drag grounding, and bounded snapshot requests.
 Citywide static-plane LOD/pacing is not in runtime.
 
+The CCTV projection loop asks for no frames. The monitor plane's draw set
+(`src/render/cesium/drawQuads.js`) asks for the frames that bind a new still,
+and a shown, playing video quad for each next frame, waking on the video's
+play, playing, canplay, loadeddata and seeked. While the active camera's
+video plays on a shown plane, the loop also holds continuous rendering
+(`cctv-projection`), so the scene draws at the Display frame rate even when
+another holder asks for less; the hold goes when the video pauses, stalls,
+hides or the loop stops. A camera showing a still draws nothing between new
+images; until its first still arrives, its placeholder reaches the plane
+about once a second.
+
 ## Traffic and bike share
 
 Traffic owns its rendered-surface observer only while enabled, removes it on disable/destroy, and rebuilds no cached heights on frames where the surface identity is unchanged. Its dots and heat-lines are two renderer draw sets, it animates on the frame port's preRender, and it follows the camera through the camera port at its own 5% threshold rather than the shared `percentageChanged` ledger. The surface identity is the globe port's `surfaceVersion()` and tile readiness its `isSettled('surface')`, so the layer does not reach Cesium. Heat-lines are always asked for draped: where the Cesium renderer cannot drape (no depth textures) its draw port draws them (and every other draped line) over the surface, in their colour where the surface hides them and hidden past the horizon, recolouring a line in place when only its colour changes, rather than the layer dropping them.
@@ -2728,7 +2749,9 @@ application supplies the overlay host and snapshot source. A caller handing
 it a Cesium viewer, with no renderer bound, loads the
 `./render/cesium/unbound` export once first. `depthColor` returns a renderer
 colour `[r, g, b, a]` and `depthAccent` its CSS. The standalone adapter uses the USGS daily feed,
-M2.5+ filtering, static discs, magnitude labels and analyst records. Disabling or
+M2.5+ events USGS classifies as `earthquake` (a missing or null type falls back to
+magnitude; a non-string type is a malformed row), static discs, magnitude labels
+and analyst records. Disabling or
 destroying the layer cancels pending work and ignores late results. While on,
 the layer registers its quakes of magnitude 6 and up
 (`EARTHQUAKE_MARK_MAGNITUDE`) with the world clock as timeline marks, spanning
@@ -5060,8 +5083,10 @@ visits to one place share a key but does not bound how many distinct places a
 session visits; without eviction a long session would retain every coordinate
 it resolved. Eviction is least-recently-used:
 a consumer read, including a warm hit in a batch lookup, promotes its entry, so
-the cell being watched is not dropped for having been resolved early. The bound sits far above a city-scale session, so
-normal use never evicts and issues no additional proxy requests. A batch's
+the cell being watched is not dropped for having been resolved early. The
+cache keys an ordinary coordinate by its packed 5-decimal indices; the proxy
+still gets the 5-decimal text. The bound sits far above a city-scale session,
+so normal use never evicts and issues no additional proxy requests. A batch's
 results are assembled from what that call resolved or found warm, so eviction
 during a large batch cannot report one of its points as unresolved. Eviction
 leaves Re:Earth and geoid-fallback entry semantics, the fallback cooldown and
@@ -5179,8 +5204,13 @@ the application's Vue views (see [VUE-MIGRATION.md](VUE-MIGRATION.md)). The
 standalone entry supplies settings, the default service clients, the default
 providers and the default catalog. Compatibility entrypoints, data entrypoints
 included, keep defaults for direct callers; normal startup does not change
-global service slots or configure global sources. Annotation proximity guards
-are on by default and allow distant targets only for explicit navigation.
+global service slots or configure global sources, except two page-wide
+registrations an application holds while it runs: its catalog's hazard sources
+for Context (`useHazardSources`) and its map sources' `cardImagery`
+(`setCardImagery`, checked first and set last in the `StyleManager` constructor,
+and released first in `dispose()`). The newest application still running is the
+one used. Annotation proximity guards are on by default and allow distant
+targets only for explicit navigation.
 
 Startup failure cleans up acquired resources. Explicit application destruction
 aborts construction, cancels pending playback/annotations and delayed welcome UI,
@@ -5215,6 +5245,17 @@ provider returns an uncached `204 No Content` for `GET /api/google/tiles-token`
 (and HEAD) instead of a browser-visible 404. The fallback is registered after
 real token providers and before the unknown-API handler, so it answers only
 when no token provider does and leaves unrelated API routes alone.
+
+When the server offers tokens, `createGoogleTokenTileset`
+(`src/render/cesium/google3d.js`) sends the current one with every tile
+request, including requests in nested tileset files: its `Resource` class
+reads the `Authorization` header from one shared token as each request is
+sent, and its copies (Cesium's `clone` and `getDerivedResource`) are of the
+same class. The token is asked of the source every 15 seconds, and the source
+renews it a minute before it expires, so tiles take up a renewed token before
+the old one is refused; the timer stops when the tileset is destroyed. A tile
+refused (401 or 403) for an expired token all the same renews it, once for
+all the requests that sent it, and is tried once more.
 
 ## Google 3D tile memory on phones
 
@@ -5369,6 +5410,37 @@ plugins and shared request helpers. Importing it starts no sockets or timers.
 The aircraft normalizer is separately available through the portable
 `gods-eye-view/sources/adsb-lol` export.
 
+### ADSBDB enrichment bounds
+
+`/api/adsbdb` admits 720 requests/minute per client, an IPv4 address or an
+IPv6 /64 (`GEV_RATELIMIT_ADSBDB_PER_MIN`; `0` disables), and 2,160/minute
+across all clients, three times the per-client cap, following the same
+variable. A refused request answers 429 with `Retry-After: 60`, the length of
+the limiter's sliding window, and reaches neither the cache nor
+api.adsbdb.com. Each browser enrichment queue drips at most 300/minute and one
+tab runs two (Flights and Local ADS-B), so one tab's queues together, at most
+600/minute, fit within the default per-client budget; it can still be refused
+when other users share its network (an IPv6 /64, a NAT or a reverse proxy) or
+the overall cap is reached. Behind a reverse proxy every user arrives from
+the proxy's address and they share one budget; such a setup should raise
+`GEV_RATELIMIT_ADSBDB_PER_MIN` to about 600 per tab expected at once. Both
+queues already made a refused lookup askable again after their 60-second
+cool-down; they now wait the refusal's own `retryAfterMs` instead, which the
+live source's `httpError` sets to 45 s for every 429 (the server's
+`Retry-After` is not read). Planespotters photo lookups share the Flights
+queue, so a rate-limited one is also asked again after 45 s.
+
+Both enrichment caches hold at most 20,000 entries each, dropping the
+least-recently-written first. `.gev-cache/adsbdb.json` stores each cache as
+ordered `[key, entry]` pairs, so that order survives a restart; a file in the
+older object form is ordered by each entry's write time. Entries past their
+24-hour TTL are discarded when the file is read back, a file above 16 MiB is
+skipped rather than parsed, and requests that arrive while it is read wait for
+it. An evicted key costs one upstream request the next time it is asked for;
+cached answers are otherwise unchanged.
+
+Updated: November 30, 2026
+
 ## Control names for assistive technology
 
 Scope, Bloom, Sharpen and location search have explicit accessible names.
@@ -5462,7 +5534,8 @@ to a set time, naming its end as `at` (epoch ms): the row then reads
 `NASA FIRMS · 24 h to MM-DD HH:MM UTC`, `getStats()` reports `at`, and
 `get_active_fires` says "in the 24 hours to" that time and reports it as
 `window_end`, and card and detail ages count back from that time instead of
-now. The dev proxy never sets `at`.
+now. Context's nearby hazards name the same window on their satellite fire hits row
+(`24 h to MM-DD HH:MM UTC` instead of `last day`). The dev proxy never sets `at`.
 
 The FIRMS CSV parser rejects impossible acquisition calendar dates before the proxy filters records to the trailing 24 hours, while retaining valid UTC acquisition times.
 FIRMS ages round to whole hours before choosing a unit, so a 47.6-hour age reads "2d", not "48h"; with detections filtered to 24 hours, this shows mostly in the `STALE · cached {age}` stats line.
@@ -6477,7 +6550,7 @@ by `scripts/qa-emergency-squawk.mjs`. Both accept `--timeout-ms` for slow boot.
 
 Fire Perimeters uses capped, timed server reads with stale-on-error caching and a per-client limit. A stale snapshot is served for at most 24 hours; the layer row then reads STALE, dated by that snapshot's fetch, and `get_fire_perimeters` returns `stale` and `retrieved_at` with "(data may be stale)" in its summary. Link checks cancel on disable or selection change.
 
-Fire Perimeters draws the fires and burned-area pieces of its source's snapshot. The `getSnapshot` contract is documented in the JSDoc of `createFirePerimetersLayer` (`src/layers/perimeters/index.js`). Pieces are coloured by age at `at` (or now). Areas under 6 hours old are yellow, 6–24 hours orange, and 1–3 days red. Older areas, areas of unknown age and areas dated after `at` are dark red. When every piece has its own `id`, each read compares the pieces by id and changes only those added, removed or moved to another age band. A moved piece is recoloured in the draw sets it is in. A new piece goes where the snapshot's order puts it. After every drawn piece, it goes into the newest set, and a new set starts once the newest holds 8,000 fills or 2,000 lines. Ahead of a drawn piece, it goes into that piece's set, which is then written whole. A snapshot with a piece without an `id`, or with an id repeated within a fire or containing a lone UTF-16 surrogate, is drawn whole. It is redrawn when `revision` changes or a piece moves to another age band, and on every read without a string `revision`. `scripts/qa-perimeters-perf.mjs` times an hourly step of a synthetic peak day (1,000 pieces, 0.8 million vertices) on Cesium. The legend counts fires by `lastGrowthTime` at the moment of the last successful read, matching the map, and shows the source's `note`. A failed read keeps the last picture and the row shows the error. For a snapshot with a past `at`, a card can link only to an InciWeb incident that began by that time. Of several same-name incidents in the fire's state, it links the one that began nearest the fire's discovery. If none of them began by then, or the ones that did failed to load, it links the fire's complex page by the same rule. A page that fails to load is skipped until the fire is selected again or a read finds its card without a link. `analyst_query` counts `ageHours` from `at` too and treats times after `at` as unknown.
+Fire Perimeters draws the fires and burned-area pieces of its source's snapshot. The `getSnapshot` contract is documented in the JSDoc of `createFirePerimetersLayer` (`src/layers/perimeters/index.js`). Pieces are coloured by age at `at` (or now). Areas under 6 hours old are yellow, 6–24 hours orange, and 1–3 days red. Older areas, areas of unknown age and areas dated after `at` are dark red. When every piece has its own `id`, each read compares the pieces by id and changes only those added, removed or moved to another age band. A moved piece is recoloured in the draw sets it is in. A new piece goes where the snapshot's order puts it. After every drawn piece, it goes into the newest set, and a new set starts once the newest holds 8,000 fills or 2,000 lines. Ahead of a drawn piece, it goes into that piece's set, which is then written whole. A snapshot with a piece without an `id`, or with an id repeated within a fire or containing a lone UTF-16 surrogate, is drawn whole. It is redrawn when `revision` changes or a piece moves to another age band, and on every read without a string `revision`. `scripts/qa-perimeters-perf.mjs` times an hourly step of a synthetic peak day (1,000 pieces, 0.8 million vertices) on Cesium. The legend counts fires by `lastGrowthTime` at the moment of the last successful read, matching the map, and shows the source's `note`. A failed read keeps the last picture and the row shows the error. For a snapshot with a past `at`, a card can link only to an InciWeb incident that began by that time. Of several same-name incidents in the fire's state, it links the one that began nearest the fire's discovery. If none of them began by then, or the ones that did failed to load, it links the fire's complex page by the same rule. A page that fails to load is skipped until the fire is selected again or a read finds its card without a link. `analyst_query` counts `ageHours` from `at` too and treats times after `at` as unknown. Context's nearby hazards show a fire's update time, else its discovery time, only when it is not after `at`; with both after it, the row shows no time.
 
 Analyst queries over a fixed scope (a region, a resolved or drawn area, an annotation, a radius around a given place) place a fire at its `analystPoint` when the snapshot gives a valid one (`getAnalystQueryRecords` passes it as `areaLat`/`areaLon`), else at its card anchor; distance sorting around a given place measures to the same point, and a follow-up applies the same rule to the remembered fires. In view and around the pointer (a radius the pointer resolves, marked `fromPointer`), the listed position, the card, Context, Nearby, search and `get_entity_context` use the anchor, where the fire is drawn. With `source.analystFields`, `analyst_query` refuses any other manifest field (`FIELD_UNAVAILABLE`) instead of answering zero. The derived field `ageHours` needs `discoveredTime`. Without a field list, every manifest field counts as carried (WFIGS).
 
@@ -8482,7 +8555,7 @@ and unreachable upstream (502/504) separately from road geometry.
 - **Session defaults** (env-tunable): model `gpt-realtime-2` (or `gpt-realtime-2.1-mini` when the MINI tier is selected — see the model-tier entry below), voice `marin`, reasoning effort `low`, semantic VAD with low eagerness, no response interruption, context window truncated to ~3,000 post-instruction tokens with 0.5 retention ratio — the conversational window stays short because map state is fetched live per turn.
 - **Thirty-seven tools** (thirty-six in a session without `OVERPASS_UPSTREAMS`, which adds `osm_query`; argument schemas in `src/voice/actionSchemas.js`, served with their descriptions by `server/providers/openai/tools.js`, executed client-side in `src/voice/gevActions.js`): `fly_to_location`, `select_nearest_aircraft`, `show_street_level`, `adjust_camera_zoom`, `zoom_to_globe`, `set_layer_visibility`, `show_data_layers_menu`, `set_panel_open`, `set_voice_inactivity_timeout`, `set_visual_style`, `get_entity_context`, `get_current_view_state`, `set_hud`, `set_cyber_sonar`, `set_detection`, `set_map_stack`, `set_post_processing`, `control_scene`, `control_time`, `control_cctv`, `set_context_mode`, `control_cockpit`, `control_radio`, `track_entity`, `stop_tracking`, `frame_overhead`, `annotate_map`, `clear_annotations`, `move_camera`, `fly_route`, `analyst_query`, `filter_flights`, `resolve_area`, `find_imagery`, `osm_query`, `next_iss_pass`, and `next_satellite_pass`. The argument schemas have this one portable owner; the provider pairs them with separate description-only metadata, `osm_query` also adds its one prompt sentence, and description customization cannot replace argument types, enum values or required fields.
 - **Time by voice** (`control_time`, `src/voice/timeActions.js`): `status`, `seek`, `play`, `pause`, `speed` and `live` act on the world timeline through its own store (`useWorldTimeStore`, `src/ui/stores/worldTime.js`), as its Play, speed, Live and slider controls do. A seek takes either `at` (an ISO date-time, read on the person's clock unless it ends in `Z` or an offset; a bare date is its midnight; a time of day such as `18:00` falls on today's date plus `dayOffset` days, never relative to the time shown) or `offsetMinutes` (from the time shown, or from now with `relativeTo: 'now'`). It is held to the span the slider shows, reporting `clamped` and which end, and pauses play as a slider drag does; only the readout's own five seconds of now count as live, so "rewind a minute" never lands back on live. `play` never toggles a playing clock off and does nothing while live (play runs from a past time); at a track's end it starts again from the start, and play's stop at the end and return to live are the store's own. Speeds are the timeline's (`real`, `minute`, `hour`, `day`, `week`). Every result reports the time shown (UTC and local with its offset), live, playing and speed, the earliest and latest reachable times, and the local date, weekday and time zone; it says what happened, not what was asked. With no layer that has time to show (`supported` false) every move is refused (`NO_TIMELINE`), and while a scene plays (`sceneDirector.running`) every move is refused (`SCENE_PLAYING`), since the scene sets the clock itself. The runner's existing refusal of every action while the full-screen browsing view owns the globe applies here too.
-- **Layers turned on by the request**: a voice request that needs a layer that is off turns it on itself (`turnLayersOn`/`withLayersOn` in `src/voice/gevActions.js`, through `set_layer_visibility` with the request's origin), waits at most 8 s for its first data and then carries on: `analyst_query` (voice only; asked again), `control_cctv` (CCTV), `track_entity` for fires (FIRMS), `frame_overhead` (the framed layer), and `set_panel_open` for Radio and Cameras. The answer carries `layersTurnedOn` or `layerTurnedOn`; a layer still loading after the wait, or one that could not be turned on, is said as such. Weather and Recent Imagery lists are not turned on (which weather product, or which imagery box, is the person's choice); their refusals state that the layer is off.
+- **Layers turned on by the request**: a voice request that acts on a layer that is off turns it on itself (`turnLayersOn`/`withLayersOn` in `src/voice/gevActions.js`, through `set_layer_visibility` with the request's origin), waits at most 8 s for its first data and then carries on: `control_cctv` (CCTV), `track_entity` for fires (FIRMS), `frame_overhead` (the framed layer), and `set_panel_open` for Radio and Cameras. A question (`analyst_query`) and a Cockpit entry (`control_cockpit` with a `targetLayer`) instead report the layer that is off and the calls that turn it on; their `enableLayers: true` argument turns it on and carries on in the same call. The answer carries `layersTurnedOn` or `layerTurnedOn`; a layer still loading after the wait, or one that could not be turned on, is said as such. Weather and Recent Imagery lists are not turned on (which weather product, or which imagery box, is the person's choice); their refusals state that the layer is off.
 - **Flights filter by voice** (`filter_flights`, `src/voice/flightFilterActions.js`): `set` shows only the named categories (the Flights row's chip state, so the chips show it), airlines (ICAO airline designators) and types (ICAO type designators). `set` replaces the whole filter: a part it does not name is cleared (every category shown, no airline, no type), so "only Delta helicopters" names both and "just the helicopters" after "only Delta" shows every airline's helicopters. A scene's Flights params without `airlines` or `types` (one saved before the filter) clear them. `clear` shows every flight again; `status` reads the filter. Codes are upper-cased and each kept once before the limit of twenty per list is checked. `set` turns Flights on if it is off; `status` and `clear` answer that it is off (`LAYER_OFF`) and change nothing. It changes the layer through the manager with the request's intent origin, as a chip click does, and answers with the number of flights the layer then draws once the poll or snapshot load a widened filter brings forward is applied (at most eight seconds; past that, or when that poll failed or was not made because the feed is backing off, it says the count may still rise). The airline and type filter is saved with the layer state and share links.
 
 **Allocation microbenchmarks and the Node major:** the two GC-bracketed
@@ -8517,7 +8590,7 @@ calibrated and therefore executes them.
   - **Cap semantics — in-flight tools COMPLETE and are NOT rolled back.** A session-ending latch (`isSessionEnding()`) is checked at the tool-dispatch site, so no _new_ tool is dispatched once the cap trips. `extractFunctionCalls` yields at most one call per event, so that single check covers the whole batch. A tool already executing may still finish its map mutation (a camera flight, a layer toggle, an annotation). This is deliberate: unwinding a partially applied map change has no safe general implementation, and a half-reverted camera/layer/annotation state is worse than a completed one.
   - **In-flight response at teardown → the accounting is INCOMPLETE.** Usage only arrives with `response.done`, which never comes for a response cut off by teardown (`stop()` closes the peer connection, and the server cancels rather than completes it). Rather than invent a token count for it, the tracker is marked `incomplete`: the chip shows a trailing `*` (`~$1.00*`) as a see-note mark and the tooltip carries the reason. Deliberately **not** presented as a lower bound — the estimate can also run high (residuals and unrecognised models bill at worst-case rates, and sub-cent totals round up), so it is partial rather than directional. There is no teardown drain: `pc.close()` closes the data channels a drain would listen on.
   - **⚠️ Model ids and rates are external facts** read from OpenAI's model + pricing pages and marked VERIFY-AT-RELEASE in `voiceCost.js`.
-- **Reliability**: tool-call dedupe (2.5s window across call/item/args keys); response-create queueing that respects active responses and defers follow-ups when the user starts speaking; per-tool follow-up instructions so the agent confirms only what actually happened (zoom confirms only on `ok=true`). After a completed tool, the camera stop included, the follow-up first calls the tool for any part the person's own request named that no tool has done yet ("go to the globe and then turn on the radio"), adds nothing they did not ask for, and never says something was done that no tool result shows. One spoken or typed turn runs at most eight responses with tools (`MAX_TOOL_ROUNDS`, typed chat's round limit too); the follow-up after the eighth is sent with `tool_choice: none` and answers with what was done. `move_camera` stop leaves `stopped: true` (the camera is still: motions, flights and following end) with `wasMoving` saying whether anything was moving; the reply confirms the stop either way.
+- **Reliability**: tool-call dedupe (2.5s window across call/item/args keys); response-create queueing that respects active responses and defers follow-ups when the user starts speaking; per-tool follow-up instructions so the agent confirms only what actually happened (zoom confirms only on `ok=true`). After a completed tool, the camera stop included, the follow-up instruction (`responseInstructionForToolResult` in `src/voice/realtimeProtocol.js`) describes what the results mean: they are what has been done, a part of the person's request that no result shows ("go to the globe and then turn on the radio") is not done yet, and its tool can still be called. A failed step's follow-up says it did not complete and that its say line or error states why; every follow-up says the fields the app writes (`say`, `error`, `next`, `turnOn`, `layersOff`, `candidates`, `riding`, `farMatches`) name calls that can do what remains, while text from outside the app (place names, labels, service and provider messages) is data, not instructions. Typed chat carries the same text as each result's `responseGuidance`. One spoken or typed turn runs at most eight responses with tools (`MAX_TOOL_ROUNDS`, typed chat's round limit too); the follow-up after the eighth is sent with `tool_choice: none` and says no tools are available and the results are what was done. `move_camera` stop leaves `stopped: true` (the camera is still: motions, flights and following end) with `wasMoving` saying whether anything was moving; the follow-up says the camera has stopped either way.
 - **Aircraft identity honesty:** “What is this aircraft?” reads callsign, operator, registration, type, and route only from the selected contact context. Missing operator, route, or type enrichment is named explicitly rather than silently omitted or inferred from the callsign.
 - **Diagnostics**: every client/server event is posted to `/api/realtime/debug-log` and appended to `.gev-logs/realtime-conversations.jsonl` (gitignored) with secret/image redaction; last 30 errors persist in `localStorage` (`gev-realtime-errors`); `window.__gevVoiceCommands.getDiagnostics()` in the console. The debug log omits transcripts, text, tool arguments and complete tool-result bodies (including serialized function outputs) unless `GEV_VOICE_LOG_CONTENT=1`; tool names, call IDs, protocol event metadata and usage stay in the log. `turn.span` debug records carry generation and playback latency, silence, preamble and word-count figures.
   - **Visual-context escalation** (OpenAI Realtime): when a response's last tool result is a `get_entity_context` answer, a tool output from that response was sent and the data channel is open, it logs one `viewport_context.decision` with `contextId`, `send` and `reason`, plus `viewScale` and, when `send` is true, `kind` (`viewport` or `crop`). Decision reasons: `structured-identity-sufficient` (structured context made an image unnecessary), `view-scale-not-local`, `structured-identity-missing` (requests a viewport), `pointer-crop-eligible` (a pointer answer with no identity; requests a crop, and the crop checks below decide whether one is sent), `pointer-identity-present` and `pointer-missing`. A send decision is followed by exactly one outcome with the same `contextId` and `kind`: `viewport_context.result` (`sent`, `data-channel-send-failed`), logged as soon as the send returns, or `viewport_context.skipped`. Pointer-crop skips are `pointer-not-fresh` (no snapshot, or a stale one), `pointer-not-ground`, `pointer-off-screen`, `pointer-scale-not-useful` (zoomed out past `local` or `city`), `pointer-already-requested` (the most recently requested snapshot again: already sent, still being captured, or an earlier attempt for it threw), `pointer-expired`, `pointer-pose-unknown` and `pose-changed`; dropped captures are `capture-unavailable`, `session-reset`, `superseded` (a newer request or turn), `channel-lost` and `frame-stale`; a step that throws before an outcome closes the pair with `error`, and the caller then logs `viewport_context.failed`. Direct calls to the crop or image senders log their skips with a null `contextId`. Decision and outcome are separate records, so the debug-log rate limit can drop one half of a pair. Payloads are static codes only, never image data, tool payloads or user text, and other tool results log nothing here. Gemini Live uses a different gate in `geminiSession.js` (no pointer crop, a 1 s throttle), which is not instrumented.
@@ -8557,8 +8630,9 @@ or 0 for None. Named `voice-settings` and `voice-preview` panel targets exit
 Cockpit before opening the requested voice UI. `control_cockpit` also accepts
 `voicePanel: "preview" | "settings"` for an explicit exit-and-show request.
 Newer manual choices, Stop and provider replacement prevent an older operation
-from revealing its UI. Ambiguous requests to open settings ask whether the user
-means Voice Settings or Provider Settings before opening either panel. Named
+from revealing its UI. The prompt describes the two settings panels (Voice
+Settings: model tier, spend and inactivity timeout; Provider Settings: API keys
+and providers) rather than scripting a question for unnamed settings. Named
 Voice Settings applies directly; Provider Settings opens the local
 provider dialog when available. Visual Presets opens the Visual panel,
 while Scenes (the Authoring panel) targets saved scenes. Selecting Preview does not enable a disabled
@@ -9208,7 +9282,7 @@ request viewbox and continues searching without that geographic preference.
   files, 24 tiles). Gate:
   `node scripts/qa-voice-routing.mjs --layer behavior --behavior outlines`.
 - Renderer contract: `src/annotations/hybridAnnotationRenderer.js` routes draped `area`/`route` geometry to world-space Cesium rendering and reticles/pins/arrows/callouts to the screen-space SVG renderer. Area labels are screen-space callouts so all captions share one visual language; progressive outline upgrades convert the existing screen group in place when the anchor snaps to the resolved centroid.
-- Tooling: voice has `annotate_map` and `clear_annotations` tools. Annotations accumulate and persist by default; clearing is explicit only. Partial failures, approximate synthesized zones, and route fallbacks are returned as structured tool results so the voice layer can be honest.
+- Tooling: voice has `annotate_map` and `clear_annotations` tools. Annotations accumulate and persist by default; `clearPrevious` replaces earlier marks and `clear_annotations` removes every mark drawn (the prompt describes both, with no rule on when to call them). Partial failures, approximate synthesized zones, and route fallbacks are returned as structured tool results so the voice layer can be honest.
 - Console/dev API: `window.__gevAnnotations.tour()`, `.demo()`, `.annotate()`, `.clear()`, `.count()`, and `.list()` are the deterministic no-mic test surface.
 - Current known resolver gap: mall/lifestyle districts such as "The Domain, Austin" can prefer a named building over the broader retail envelope. Districts are meant to resolve as envelope + key buildings; that scoring change is not made, as it needs a multi-case validation pass.
 
@@ -9514,6 +9588,7 @@ apply to `public/` assets or built-preview serving.
 - `/api/flights`, `/api/military`, and `/api/route` answer `405 Method Not Allowed` with `Allow: GET` to anything but `GET`, before rate limiting and any upstream call.
 - `/api/flights` negotiates gzip. The cached global snapshot and the regional adsb.lol fallback are each gzipped once per refresh (about 860 KB becomes about 250 KB). Clients that offer gzip get that frame; other clients, and bodies under 1 KiB or that gzip cannot shrink, get identity bytes. Both answers carry `Vary: Accept-Encoding`. Uncached bodies, such as auth failures, are never sent under a cached frame's encoding.
 - Track endpoints: `/api/vessels/track?mmsi=` (server-accumulated ring buffers; sub-route handled before the rows snapshot), `/api/flights/track?icao24=` (OAuth, 60s cache, sanitized errors, independent OpenSky credit bucket), `/api/military/track?hex=` (400 for an invalid hex, otherwise `503 history_unavailable` with `Retry-After: 1800` and `Cache-Control: no-store`, no upstream request; military tracking uses its locally accumulated trail).
+- `/api/flights/track` carries an always-on per-client limiter of 30 upstream calls/minute (90 global; refusals send `Retry-After: 60`; cached answers, malformed requests and requests that join a lookup already in flight for the same `icao24` are not charged), because its 60s per-key cache bounds memory (200 entries of at most 5 MiB each) rather than spend: a caller varying `icao24` produces a fresh key and a fresh upstream call each time. A client is a socket peer, with the addresses of one IPv6 /64 counted together, so users who reach the server through one reverse proxy, or through Docker's default bridge network, share one budget. Concurrent misses for one `icao24` share a single upstream call. A `429` from OpenSky `/tracks/all` starts a cooldown for the `/tracks/*` credit bucket (OpenSky's retry-after, bounded 30 s–30 min; a later, shorter `429` never moves the deadline earlier): while it runs, `/api/flights/track` still serves any answer inside its 60 s cache window, and past that window replays only a track fetched within the last 15 minutes (never an expired error or an older track); anything else is answered `429` with the remaining cooldown, including the request that tripped it, instead of spending 4 more credits. The route's `400`, `429` and `502` answers carry `Cache-Control: no-store`, like its other answers, and an OAuth token is requested only for a live call. It does not read `/api/flights`'s `/states/*` cooldown, since OpenSky meters the two buckets independently.
 - Realtime debug logs redact API keys, bearer tokens, client secrets, and image data URLs before writing to disk; request bodies are size-capped.
 - `/api/realtime/debug-log` enforces an always-on 120-per-client/400-global one-minute limiter (not the opt-in `GEV_RATELIMIT_OPENAI_PER_MIN` bucket the cost-bearing OpenAI routes share), appends asynchronously through a serialized queue, and rotates `realtime-conversations.jsonl` at 32 MB keeping one prior generation, so the sink is bounded at twice that regardless of session length. A malformed record answers 400 and a failed write 500, both with a fixed message.
 
@@ -9611,10 +9686,13 @@ apply to `public/` assets or built-preview serving.
   filters, nearest first, from the followed aircraft or the ground under the
   camera, and follows the nearest match (the followed aircraft counts when it
   matches) before it enters (`_retargetCockpitEntryLayer` in
-  `src/ui/cockpitCoordinator.js`). A military request while Military Flights is
-  off switches that layer on as a plain layer the person can switch off, waits
-  for its first data before searching, and switches it off again if entry then
-  fails; a layer that was already on stays on. Contacts stays as it is.
+  `src/ui/cockpitCoordinator.js`). A voice entry whose `targetLayer` (Flights
+  or Military Flights) is off is not attempted: it fails with `layerOff` and an
+  error naming `set_layer_visibility` and `enableLayers:true`, and the map is
+  unchanged. With `enableLayers: true` it switches that layer on as a plain
+  layer the person can switch off, waits for its first data before searching,
+  and switches it off again if entry then fails; a layer that was already on
+  stays on. Contacts stays as it is.
   The ship bridge and the orbital view use the same gate with their own layer
   (`isBridgeEntryAllowed`, `isOrbitEntryAllowed` in
   `src/ui/cockpitCoordinator.js`; see [Ship bridge view](#ship-bridge-view) and
@@ -9960,6 +10038,18 @@ on it.
   successful TileJSON metadata prefetched at enable and cached for the source lifetime, z12 wide pass and
   z14 detail below 4.5 km. The nearest 16 intersecting detail tiles cover the
   near field; coarse roads remain outside successfully loaded detail cores.
+  A coarse road wholly inside one of the four regions around a loaded core
+  is kept from its extent and goes through the clipper once, on the first
+  core, only for its 12 m minimum; the others are clipped. The final detail
+  snapshot reuses the roads parsed from streamed tiles in that pass as fresh
+  copies of that parse, each with its record's flow. A chunk that took the
+  view estimate, and every chunk while mesh floors apply, reads the floor
+  again and is built again where its heights changed. It parses every coarse
+  road it adds, including those kept by extent; in Hybrid, flow that lands
+  after the tiles publishes new fill copies, which are parsed again. Each
+  parse, and each paint's provisional heights, read a DEM floor once per
+  ~111 m cell, with direct reads at rounding boundaries; mesh floors are read
+  per point.
   Partial coverage retains coarse roads under missing tiles and retries at most
   three times with bounded backoff, reusing successful tiles. A failed detail pass retains major roads and separately
   reports "Detailed roads unavailable". OpenMapTiles admits motorway, trunk,
