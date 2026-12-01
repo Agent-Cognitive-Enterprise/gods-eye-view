@@ -43,7 +43,11 @@ import { inaturalistProxy } from './inaturalist/observations.js';
 import { acartiaProxy } from './acartia.js';
 import { cycloneProxy } from './cyclones.js';
 import { windProxy } from './wind.js';
-import { exitWithLauncher, isIsolatedInstance } from './isolation.js';
+import {
+  exitWithLauncher,
+  isIsolatedInstance,
+  isolatedTrackRefusal,
+} from './isolation.js';
 import { libraryProxy } from './library.js';
 import { createResourceMonitor, resourcesProxy } from './resources/index.js';
 import { layerCountsEndpoint } from './common/layerCounts.js';
@@ -95,6 +99,8 @@ function localProviderPlugins({
     railProxy(),
     adsbLolProxy(),
     ...(isolated ? [] : [withCount('ais-live-vessels', aisLiveProxy())]),
+    // Fork: ahead of the backfill, so a staging server never calls OpenSky.
+    ...(isolated ? [isolatedTrackRefusal()] : []),
     trackBackfillProxies(),
     openAiRealtimeProxy({ realtime }),
     ...(gemini ? [geminiLiveProxy({ realtime: gemini })] : []),

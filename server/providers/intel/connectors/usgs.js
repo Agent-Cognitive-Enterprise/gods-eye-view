@@ -8,12 +8,50 @@ export const USGS_FEED_URL =
   'https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/4.5_day.geojson';
 const MAX_FEATURES = 2000;
 
+/**
+ * USGS event types (as slugs: USGS spells them both "quarry blast" and
+ * "quarry_blast") that are routine human activity or noise, not warnings.
+ */
+const USGS_ROUTINE_TYPES = new Set([
+  'quarry_blast',
+  'quarry',
+  'explosion',
+  'mining_explosion',
+  'chemical_explosion',
+  'experimental_explosion',
+  'industrial_explosion',
+  'anthropogenic_event',
+  'sonic_boom',
+  'sonicboom',
+  'acoustic_noise',
+]);
+
+/** Slugs that mean an earthquake, or say nothing else. */
+const USGS_EARTHQUAKE_TYPES = new Set(['', 'earthquake', 'eq', 'not_reported']);
+
 /** One GeoJSON feature to a raw observation, or null when unusable. */
 export function usgsFeatureToRecord(feature) {
   const p = feature?.properties;
   const [lon, lat, depth] = feature?.geometry?.coordinates ?? [];
   if (!p || typeof feature.id !== 'string' || !Number.isFinite(p.time))
     return null;
+  // The feed also carries other seismic sources. Anything that is not routine
+  // (a nuclear test, an eruption, a landslide) is kept under its own type, not
+  // called an earthquake; a missing or "not reported" type stays an earthquake,
+  // as in upstream's earthquakes layer. A routine blast or noise is not a
+  // warning, and neither is "not existing" (a detection that was not real):
+  // both are dropped. They are not sent as retractions: an official retraction
+  // can join, and end, another source's event nearby. So an event first taken
+  // in as an earthquake and later retyped that way keeps its last earthquake
+  // revision until it ages out.
+  const slug = String(p.type ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^[^a-z]+|_+$/g, '')
+    .slice(0, 48);
+  if (USGS_ROUTINE_TYPES.has(slug) || slug === 'not_existing') return null;
+  const subtype = USGS_EARTHQUAKE_TYPES.has(slug) ? 'earthquake' : slug;
   const alert = ['green', 'yellow', 'orange', 'red'].includes(p.alert)
     ? p.alert
     : null;
@@ -37,7 +75,7 @@ export function usgsFeatureToRecord(feature) {
     attribution: 'U.S. Geological Survey Earthquake Hazards Program',
     language: 'en',
     category: 'natural_disaster',
-    subtype: 'earthquake',
+    subtype,
     title: p.title || p.place || feature.id,
     summary: parts.join('; '),
     occurred_at: p.time,

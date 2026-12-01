@@ -185,6 +185,30 @@ test('USGS features map to official observations; revisions are material', async
   assert.equal(record.source_type, 'primary_official');
   assert.equal(record.metrics.magnitude, 6.4);
   assert.equal(usgsFeatureToRecord({ id: 1 }), null);
+  // Routine blasts and "not existing" detections are dropped; other seismic
+  // sources keep their own type, and an untyped (or "not reported") event
+  // still counts as an earthquake.
+  assert.equal(record.subtype, 'earthquake');
+  const subtypeOf = (type) => usgsFeatureToRecord(FEATURE({ type }))?.subtype;
+  assert.equal(subtypeOf('earthquake'), 'earthquake');
+  assert.equal(subtypeOf('not reported'), 'earthquake');
+  assert.equal(subtypeOf('Nuclear Explosion'), 'nuclear_explosion');
+  assert.equal(subtypeOf('volcanic eruption'), 'volcanic_eruption');
+  assert.equal(subtypeOf('landslide'), 'landslide');
+  assert.equal(subtypeOf('not_reported'), 'earthquake');
+  assert.equal(subtypeOf('eq'), 'earthquake');
+  assert.equal(subtypeOf('Rock Slide'), 'rock_slide');
+  for (const routine of [
+    'explosion',
+    'quarry blast',
+    'quarry_blast',
+    'mining explosion',
+    'sonic_boom',
+    'sonicboom',
+    'acoustic noise',
+    'not existing',
+  ])
+    assert.equal(subtypeOf(routine), undefined, routine);
 
   let payload = { features: [FEATURE()] };
   const fetchJson = async () => ({ body: payload, notModified: false });
@@ -216,4 +240,36 @@ test('USGS features map to official observations; revisions are material', async
   });
   assert.equal(revised[0].status, 'material_update');
   assert.equal(engine.activeEvents()[0].metrics.alert_level, 'orange');
+
+  // USGS retypes an event taken in as an earthquake: the revision still lands.
+  payload = {
+    features: [
+      FEATURE({
+        mag: 6.3,
+        type: 'nuclear explosion',
+        title: 'M 6.3 Nuclear Explosion - 20 km N of Example',
+        updated: Date.UTC(2026, 9, 29, 0, 15),
+      }),
+    ],
+  };
+  const retyped = engine.ingest((await connector.poll({ fetchJson })).records, {
+    receivedAt: now,
+  });
+  assert.equal(retyped[0].status, 'material_update');
+  assert.match(engine.activeEvents()[0].title, /Nuclear Explosion/);
+  // The event keeps the subtype it was first taken in under.
+  assert.equal(engine.activeEvents()[0].subtype, 'earthquake');
+
+  // Reviewed as a mining blast: dropped, never a retraction (which could end
+  // another source's event nearby), so the event keeps its last revision.
+  payload = {
+    features: [
+      FEATURE({
+        type: 'mining_explosion',
+        updated: Date.UTC(2026, 9, 29, 0, 16),
+      }),
+    ],
+  };
+  assert.deepEqual((await connector.poll({ fetchJson })).records, []);
+  assert.equal(engine.activeEvents().length, 1);
 });

@@ -184,6 +184,34 @@ export function aisLeaseRefusal(fingerprint, { table = sharedLeases() } = {}) {
     : null;
 }
 
+/**
+ * Vite plugin for an isolated server, installed ahead of the track backfill:
+ * `/api/flights/track` answers 404 without calling OpenSky, the way the flights
+ * feed itself is left out. With the shared credentials blanked, a lookup would
+ * otherwise still go out anonymously from this machine. A 404 is what the
+ * client already takes as "no history": it keeps its own trail, silently.
+ */
+export function isolatedTrackRefusal() {
+  const install = (middlewares) =>
+    middlewares.use('/api/flights/track', (_req, res) => {
+      res.statusCode = 404;
+      res.setHeader('Content-Type', 'application/json');
+      res.setHeader('Cache-Control', 'no-store');
+      res.end(
+        JSON.stringify({ error: 'Track history is off on a staging server' }),
+      );
+    });
+  return {
+    name: 'isolated-track-refusal',
+    configureServer(server) {
+      install(server.middlewares);
+    },
+    configurePreviewServer(server) {
+      install(server.middlewares);
+    },
+  };
+}
+
 /** An isolated server stops with its launcher: nothing runs unsupervised. */
 export function exitWithLauncher(proc = process) {
   const marker = Symbol.for('gev.isolation.exitWithLauncher');
