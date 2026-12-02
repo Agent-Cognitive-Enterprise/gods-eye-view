@@ -40,9 +40,8 @@ export function usgsFeatureToRecord(feature) {
   // called an earthquake; a missing or "not reported" type stays an earthquake,
   // as in upstream's earthquakes layer. A routine blast or noise is not a
   // warning, and neither is "not existing" (a detection that was not real):
-  // both are dropped. They are not sent as retractions: an official retraction
-  // can join, and end, another source's event nearby. So an event first taken
-  // in as an earthquake and later retyped that way keeps its last earthquake
+  // both are dropped, not sent as retractions. So an event first taken in as
+  // an earthquake and later retyped that way keeps its last earthquake
   // revision until it ages out.
   const slug = String(p.type ?? '')
     .trim()

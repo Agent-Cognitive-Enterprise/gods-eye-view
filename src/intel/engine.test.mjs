@@ -407,3 +407,241 @@ test('a copy that inherits an official lineage never overwrites official facts',
   assert.equal(event.metrics.magnitude, 6.4);
   assert.equal(event.metrics.severity_hint, undefined);
 });
+
+// Fork: a deleted USGS id speaks for itself alone.
+const gdacsQuake = (overrides = {}) => ({
+  provider: 'gdacs',
+  source_item_id: 'EQ1500001-1',
+  event_key: 'EQ1500001',
+  publisher: 'GDACS',
+  source_type: 'primary_official',
+  url: 'https://www.gdacs.org/report.aspx?eventtype=EQ&eventid=1500001',
+  category: 'natural_disaster',
+  subtype: 'earthquake',
+  title: 'Green earthquake alert (Magnitude 6.3M, Depth:10km) in Japan',
+  summary: 'Earthquake of magnitude 6.3 off the coast of Japan.',
+  occurred_at: T0 - 10 * MIN,
+  published_at: T0 - 4 * MIN,
+  location: { lat: 38.3, lon: 142.3, precision: 'point' },
+  entities: ['japan'],
+  metrics: { magnitude: 6.3 },
+  ...overrides,
+});
+
+const usgsNearby = (overrides = {}) =>
+  quake({
+    source_item_id: 'us7000zzzz@1',
+    event_key: 'us7000zzzz',
+    url: 'https://earthquake.usgs.gov/earthquakes/eventpage/us7000zzzz',
+    title: 'M 6.4 - 30 km E of Example, Japan',
+    summary: 'Earthquake of magnitude 6.4 off the coast of Japan.',
+    entities: ['japan'],
+    ...overrides,
+  });
+
+const deletedUsgs = (n = 2, overrides = {}) =>
+  usgsNearby({
+    source_item_id: `us7000zzzz@${n}`,
+    published_at: T0 - (4 - n) * MIN,
+    summary: 'Earthquake of magnitude 6.4 off the coast of Japan; deleted.',
+    status_hint: 'retracted',
+    ...overrides,
+  });
+
+test('a deleted USGS id never seen leaves another source’s event alone', () => {
+  const { engine } = harness();
+  const [gdacs] = engine.ingest([gdacsQuake()]);
+  const [deleted] = engine.ingest([deletedUsgs()]);
+  assert.equal(deleted.status, 'ignored');
+  const event = engine.getEvent(gdacs.event_id);
+  assert.equal(event.verification, 'officially_reported');
+  assert.deepEqual(event.providers, ['gdacs']);
+  assert.deepEqual(
+    engine.activeEvents().map((e) => e.event_id),
+    [gdacs.event_id],
+  );
+});
+
+test('a deleted USGS id seen first starts nothing for others to join', () => {
+  const { engine, store } = harness();
+  const [deleted] = engine.ingest([deletedUsgs()]);
+  assert.equal(deleted.status, 'ignored');
+  assert.deepEqual(deleted.reasons, ['retraction_without_event']);
+  assert.equal(store.listEvents({}).length, 0);
+  const [gdacs] = engine.ingest([gdacsQuake()]);
+  assert.equal(gdacs.status, 'new_event');
+  assert.equal(engine.activeEvents().length, 1);
+});
+
+test('an ignored deletion polled again costs no candidate scan', () => {
+  const { engine, store } = harness();
+  let scans = 0;
+  const eventsSince = store.eventsSince.bind(store);
+  store.eventsSince = (since) => (scans++, eventsSince(since));
+  engine.ingest([deletedUsgs()]);
+  const before = scans;
+  const [again] = engine.ingest([deletedUsgs()]);
+  assert.equal(again.status, 'ignored');
+  assert.equal(scans, before);
+});
+
+test('a deleted USGS id still ends its own event', () => {
+  const { engine } = harness();
+  const [own] = engine.ingest([quake()]);
+  const [gone] = engine.ingest([
+    quake({
+      source_item_id: 'us7000abcd@deleted',
+      published_at: T0 - 2 * MIN,
+      status_hint: 'retracted',
+    }),
+  ]);
+  assert.equal(gone.event_id, own.event_id);
+  assert.equal(engine.activeEvents().length, 0);
+  assert.equal(engine.getEvent(own.event_id).lifecycle, 'retracted');
+});
+
+for (const [name, first, second] of [
+  ['GDACS first', gdacsQuake, usgsNearby],
+  ['USGS first', usgsNearby, gdacsQuake],
+])
+  test(`a deleted USGS id on a shared event withdraws its own part (${name})`, () => {
+    const { engine } = harness();
+    const [a] = engine.ingest([first()]);
+    const [b] = engine.ingest([second()]);
+    assert.equal(b.event_id, a.event_id, 'the two reports share an event');
+    const [gone] = engine.ingest([deletedUsgs()]);
+    assert.equal(gone.event_id, a.event_id);
+    assert.deepEqual(gone.reasons, ['source_withdrew_report']);
+    const event = engine.getEvent(a.event_id);
+    assert.equal(event.verification, 'officially_reported');
+    assert.deepEqual(
+      event.lineages.map((l) => l.provider),
+      ['gdacs'],
+    );
+    assert.equal(event.title, gdacsQuake().title);
+    // USGS's facts and id go with it; GDACS's own figures stand.
+    assert.equal(event.metrics.magnitude, 6.3);
+    assert.equal(event.metrics.alert_level, undefined);
+    assert.deepEqual(event.providers, ['gdacs']);
+    assert.equal(event.event_keys.includes('usgs|us7000zzzz'), false);
+    assert.deepEqual(
+      engine.activeEvents().map((e) => e.event_id),
+      [a.event_id],
+    );
+    // A later revision of the deletion changes nothing; its part is gone.
+    const [later] = engine.ingest([
+      deletedUsgs(3, { metrics: { magnitude: 6.5 } }),
+    ]);
+    assert.equal(later.status, 'ignored');
+    assert.equal(engine.activeEvents().length, 1);
+  });
+
+test('a quake reported after a USGS deletion starts its own event', () => {
+  const { engine } = harness();
+  const [usgs] = engine.ingest([usgsNearby()]);
+  engine.ingest([deletedUsgs()]);
+  assert.equal(engine.getEvent(usgs.event_id).lifecycle, 'retracted');
+  const [gdacs] = engine.ingest([gdacsQuake()]);
+  assert.equal(gdacs.status, 'new_event');
+  assert.notEqual(gdacs.event_id, usgs.event_id);
+  assert.deepEqual(
+    engine.activeEvents().map((e) => e.event_id),
+    [gdacs.event_id],
+  );
+});
+
+test('a deleted USGS id takes its official standing off a shared event', () => {
+  const { engine } = harness();
+  const [usgs] = engine.ingest([
+    usgsNearby({ metrics: { magnitude: 6.4, alert_level: 'orange' } }),
+  ]);
+  const [news] = engine.ingest([
+    {
+      provider: 'gdelt',
+      source_item_id: 'article-1',
+      publisher: 'Example Times',
+      source_type: 'secondary_reporting',
+      url: 'https://times.example/quake',
+      category: 'natural_disaster',
+      subtype: 'earthquake',
+      title: 'Strong earthquake shakes coast of Japan, buildings sway',
+      summary: 'A strong earthquake struck off the coast of Japan.',
+      published_at: T0 - 3 * MIN,
+      location: { lat: 38.25, lon: 142.4, precision: 'point' },
+      entities: ['japan'],
+    },
+  ]);
+  assert.equal(news.event_id, usgs.event_id, 'the article joins');
+  engine.ingest([deletedUsgs()]);
+  const event = engine.getEvent(usgs.event_id);
+  assert.equal(event.official, false);
+  assert.equal(event.official_feed, false);
+  assert.equal(event.verification, 'unverified');
+  assert.equal(event.metrics.alert_level, undefined);
+  assert.deepEqual(event.providers, ['gdelt']);
+});
+
+test('a replacement USGS id joins the event its deleted one left', () => {
+  const { engine } = harness();
+  const [gdacs] = engine.ingest([gdacsQuake()]);
+  engine.ingest([usgsNearby()]);
+  engine.ingest([deletedUsgs()]);
+  const [replacement] = engine.ingest([
+    usgsNearby({
+      source_item_id: 'us7000yyyy@1',
+      event_key: 'us7000yyyy',
+      url: 'https://earthquake.usgs.gov/earthquakes/eventpage/us7000yyyy',
+      title: 'M 6.3 - 28 km E of Example, Japan',
+      published_at: T0 - MIN,
+      metrics: { magnitude: 6.3 },
+    }),
+  ]);
+  assert.equal(replacement.event_id, gdacs.event_id);
+  assert.equal(engine.activeEvents().length, 1);
+});
+
+test('after a USGS deletion the official report keeps the headline and figures', () => {
+  const { engine } = harness();
+  const [gdacs] = engine.ingest([gdacsQuake()]);
+  engine.ingest([usgsNearby()]);
+  const later = [
+    {
+      provider: 'bluesky',
+      source_item_id: 'at://post/1',
+      publisher: 'someone.example',
+      source_type: 'social_claim',
+      url: 'https://bsky.app/profile/someone.example/post/1',
+      category: 'natural_disaster',
+      subtype: 'earthquake',
+      title: 'Huge earthquake just now in Japan, magnitude 6.4 omg',
+      summary: 'Huge earthquake just now in Japan, magnitude 6.4 omg',
+      published_at: T0 - 3 * MIN,
+      location: { lat: 38.2, lon: 142.4, precision: 'point' },
+      entities: ['japan'],
+      metrics: { magnitude: 6.4 },
+    },
+    {
+      provider: 'gdelt',
+      source_item_id: 'article-2',
+      publisher: 'Example Times',
+      source_type: 'secondary_reporting',
+      url: 'https://times.example/quake-2',
+      category: 'natural_disaster',
+      subtype: 'earthquake',
+      title: 'Magnitude 6.0 earthquake strikes off Japan',
+      summary: 'A magnitude 6.0 earthquake struck off the coast of Japan.',
+      published_at: T0 - 2 * MIN,
+      location: { lat: 38.25, lon: 142.35, precision: 'point' },
+      entities: ['japan'],
+      metrics: { magnitude: 6.0 },
+    },
+  ];
+  for (const record of later)
+    assert.equal(engine.ingest([record])[0].event_id, gdacs.event_id);
+  engine.ingest([deletedUsgs(2, { published_at: T0 - MIN })]);
+  const event = engine.getEvent(gdacs.event_id);
+  assert.equal(event.verification, 'officially_reported');
+  assert.equal(event.title, gdacsQuake().title);
+  assert.equal(event.summary, gdacsQuake().summary);
+  assert.equal(event.metrics.magnitude, 6.3);
+});

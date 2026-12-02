@@ -99,6 +99,19 @@ function withinTime(observation, event) {
 }
 
 /**
+ * Fork: an official source retracting its own feed-native id (USGS marks a
+ * deleted event so). It speaks for that id alone: it joins only the event
+ * that carries it and starts none; on an event other sources also report it
+ * withdraws its own part (engine.js).
+ */
+export const isOwnRetraction = (observation) =>
+  Boolean(
+    observation.official &&
+    observation.event_key &&
+    observation.status_hint === 'retracted',
+  );
+
+/**
  * Score how well an observation matches one candidate event; null when it cannot.
  * @returns {null | {score: number, method: string, distance_km: ?number,
  *   similarity: number, shared_entities: string[]}}
@@ -123,6 +136,12 @@ export function matchCandidate(observation, event) {
     event.event_keys.some((key) => key.startsWith(`${observation.provider}|`))
   )
     return null;
+  // Fork: an official retraction under a feed-native id acts on its own event
+  // only (by event_key above). Joining one nearby would end another source's
+  // event: a deleted USGS id could otherwise retract a GDACS earthquake. And
+  // an event so retracted takes no one else's report: a real quake reported
+  // nearby afterwards starts its own event instead of joining a hidden one.
+  if (isOwnRetraction(observation) || event.retracted_by_key) return null;
   // Fork: an advisory joins only its own event (by event_key above), in
   // either direction, so it never counts as a source for anything else.
   if (

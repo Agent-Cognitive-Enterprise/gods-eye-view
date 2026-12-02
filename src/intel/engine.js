@@ -8,6 +8,7 @@ import {
   bestMatch,
   duplicateOf,
   isConsequence,
+  isOwnRetraction,
   lineageFor,
   materialChanges,
 } from './correlate.js';
@@ -30,6 +31,28 @@ import {
 
 const MAX_TOKENS = 200;
 const WITHDRAWN_TEXT = 'Report withdrawn by its source';
+
+/** Fork: own retractions of ids never taken in, remembered (oldest dropped). */
+const MAX_IGNORED_RETRACTIONS = 500;
+
+/**
+ * Fork: standing reports, least to most authoritative (official, eyewitness,
+ * the rest; a post below a feed), the latest last within each rank: what a
+ * retracted id leaves to stand in for its title, summary and facts.
+ */
+const byStanding = (entries, observationOf = (e) => e) =>
+  entries
+    .map((e, i) => ({ e, i, o: observationOf(e) }))
+    .sort(
+      (a, b) =>
+        authority(a.o) - authority(b.o) ||
+        Number(isPushReport(b.o)) - Number(isPushReport(a.o)) ||
+        a.i - b.i,
+    )
+    .map(({ e }) => e);
+
+/** Fork: a record's provider-qualified feed-native id, as events keep them. */
+const ownKey = (o) => (o.event_key ? `${o.provider}|${o.event_key}` : null);
 const MAX_HISTORY = 12;
 const PRECISION_RANK = [
   'unresolved',
@@ -277,11 +300,65 @@ function applyMaterial(event, observation, lineage, reasons) {
 }
 
 /**
+ * Fork: what a source retracting its own id (`observation`) stated on a shared
+ * event goes with it: its id, its provider when nothing of it is left, the
+ * facts and summary it set (the most authoritative standing report's stand
+ * in, see byStanding), and the official feed standing it lent. Where the
+ * event is is left as it is.
+ * @param {object} next the event, changed in place
+ * @param {object[]} others the evidence that stays, oldest first
+ */
+function withdrawOwnFacts(next, observation, others) {
+  const key = ownKey(observation);
+  next.event_keys = next.event_keys.filter((k) => k !== key);
+  // Each standing report with the family key its facts are kept under.
+  const stays = others.map(({ observation: o, link }) => ({
+    o,
+    family: familyOf(o, {
+      lineage_key: link?.lineage?.lineage_key ?? o.lineage_key,
+    }),
+  }));
+  if (!stays.some(({ o }) => o.provider === observation.provider))
+    next.providers = next.providers.filter((p) => p !== observation.provider);
+  next.metric_sources ??= {};
+  const dropped = Object.keys(next.metric_sources).filter(
+    (k) => next.metric_sources[k] === key,
+  );
+  for (const k of dropped) {
+    delete next.metrics[k];
+    delete next.metric_sources[k];
+  }
+  // As applyMaterial: a post's figures stand only on an event of posts.
+  const social = isSocialOnly(next);
+  for (const { o, family } of byStanding(stays, (s) => s.o))
+    if (social || !isPushReport(o))
+      for (const k of dropped)
+        if (o.metrics?.[k] !== undefined) {
+          next.metrics[k] = o.metrics[k];
+          next.metric_sources[k] = family;
+        }
+  if (next.summary_source === key) {
+    const from = byStanding(
+      stays.filter(({ o }) => o.summary),
+      (s) => s.o,
+    ).at(-1);
+    next.summary = from?.o.summary ?? '';
+    next.summary_source = from?.family ?? null;
+  }
+  next.official_feed = next.lineages.some(
+    (l) => l.official && !isPushReport(l),
+  );
+  next.severity_history.push(ruleSeverity(next));
+  if (next.severity_history.length > MAX_HISTORY) next.severity_history.shift();
+}
+
+/**
  * Create an engine over a store.
  * @param {{store: object, now: () => number, settings?: object}} options
  */
 export function createIntelEngine({ store, now, settings = {} }) {
   let config = { ...settings };
+  const ignoredRetractions = new Set();
 
   function candidates(observation) {
     return store.eventsSince(
@@ -320,7 +397,21 @@ export function createIntelEngine({ store, now, settings = {} }) {
         store.noteDuplicate(eventId, observation, dup.reason);
       return { status: 'duplicate', event_id: eventId, reasons: [dup.reason] };
     }
+    // Fork: retracting an id this engine never took in leaves nothing to end;
+    // starting an event for it would list a deleted event in the history.
+    // Nothing is stored, so the same record polled again is remembered here.
+    const ignored = {
+      status: 'ignored',
+      reasons: ['retraction_without_event'],
+    };
+    if (ignoredRetractions.has(observation.observation_id)) return ignored;
     const found = bestMatch(observation, candidates(observation));
+    if (!found && isOwnRetraction(observation)) {
+      if (ignoredRetractions.size >= MAX_IGNORED_RETRACTIONS)
+        ignoredRetractions.delete(ignoredRetractions.values().next().value);
+      ignoredRetractions.add(observation.observation_id);
+      return ignored;
+    }
     if (!found) {
       const lineage = lineageFor(observation, []);
       const event = newEvent(observation, lineage);
@@ -385,6 +476,39 @@ export function createIntelEngine({ store, now, settings = {} }) {
       lineage,
       reasons,
     };
+    // Fork: an official source retracting its own id on an event other
+    // sources also report withdraws its own part only (a deleted USGS id
+    // never ends the GDACS report of the same quake).
+    if (
+      isOwnRetraction(observation) &&
+      parent.lineages.some((l) => l.provider !== observation.provider)
+    ) {
+      const key = ownKey(observation);
+      const withdrawn = withdrawEvidence(
+        parent.event_id,
+        ({ observation: o }) => ownKey(o) === key,
+        { observation, link },
+      );
+      if (withdrawn)
+        return {
+          status: 'material_update',
+          event_id: parent.event_id,
+          reasons: ['source_withdrew_report'],
+        };
+      // Its part is already withdrawn (a later revision of the deletion).
+      const updated = structuredClone(parent);
+      updated.observation_count += 1;
+      updated.last_seen_at = Math.max(
+        updated.last_seen_at,
+        observation.received_at,
+      );
+      store.saveEvent(updated);
+      store.saveObservation(
+        { ...observation, title: WITHDRAWN_TEXT, summary: '', withdrawn: true },
+        { ...link, material: false },
+      );
+      return { status: 'non_material', event_id: parent.event_id, reasons: [] };
+    }
     if (!reasons.length) {
       const updated = structuredClone(parent);
       updated.observation_count += 1;
@@ -406,6 +530,11 @@ export function createIntelEngine({ store, now, settings = {} }) {
       return { status: 'non_material', event_id: parent.event_id, reasons: [] };
     }
     const updated = applyMaterial(parent, observation, lineage, reasons);
+    // Fork: retracted by its own official id, the event takes no other
+    // source's report any more (see matchCandidate); one for a real event
+    // nearby starts its own.
+    if (isOwnRetraction(observation) && updated.status_hint === 'retracted')
+      updated.retracted_by_key = ownKey(observation);
     // Fork: a cable card's impact line alone (IODA, phase 4) is shown, but it
     // is no news: no re-alert, no camera cooldown lifted.
     if (reasons.every((reason) => reason === 'cable_summary_changed'))
@@ -507,11 +636,22 @@ export function createIntelEngine({ store, now, settings = {} }) {
    * @returns {?{event_id: string, retracted: boolean}}
    */
   function withdrawReport(eventId, { provider, sourceItemId }) {
+    return withdrawEvidence(
+      eventId,
+      ({ observation: o }) =>
+        o.provider === provider && o.source_item_id === sourceItemId,
+    );
+  }
+
+  /**
+   * Withdraw the evidence `isReport` picks out (see withdrawReport). Fork: with
+   * `trigger`, the retraction that asked for it is kept as evidence too, its
+   * words blanked like the rest, so polling it again is a duplicate.
+   */
+  function withdrawEvidence(eventId, isReport, trigger = null) {
     const event = store.getEvent(eventId);
     if (!event) return null;
     const evidence = store.evidenceFor(eventId);
-    const isReport = ({ observation: o }) =>
-      o.provider === provider && o.source_item_id === sourceItemId;
     const held = evidence.filter(isReport);
     if (!held.length || held.every((e) => e.observation.withdrawn)) return null;
     const lineageOf = (e) =>
@@ -520,13 +660,23 @@ export function createIntelEngine({ store, now, settings = {} }) {
       (e) => !isReport(e) && !e.observation.withdrawn,
     );
     const standing = new Set(others.map(lineageOf));
-    const gone = new Set(held.map(lineageOf).filter((k) => !standing.has(k)));
+    // Fork: a source retracting its own id takes its lineage with it, even
+    // where copies of its words stand on it (a fast-feed post's echo keeps
+    // the post's lineage, as below).
+    const gone = new Set(
+      held.map(lineageOf).filter((k) => trigger || !standing.has(k)),
+    );
     const next = structuredClone(event);
     next.revision += 1;
     next.lineages = next.lineages.filter((l) => !gone.has(l.lineage_key));
     next.lineage_keys = next.lineage_keys.filter((k) => !gone.has(k));
     // A post on the card without a lineage of its own still stands behind it.
-    const remaining = others.at(-1);
+    const remaining = trigger
+      ? byStanding(
+          others.filter((e) => !gone.has(lineageOf(e))),
+          (e) => e.observation,
+        ).at(-1)
+      : others.at(-1);
     if (!next.lineages.length && remaining) {
       const { observation: o } = remaining;
       const key = lineageOf(remaining);
@@ -542,16 +692,41 @@ export function createIntelEngine({ store, now, settings = {} }) {
       });
     }
     if (!next.lineages.length) next.status_hint = 'retracted';
+    // Copies of the retracted words are no stand-in for its facts.
+    if (trigger)
+      withdrawOwnFacts(
+        next,
+        trigger.observation,
+        others.filter((e) => !gone.has(lineageOf(e))),
+      );
     next.official = next.official_feed || next.lineages.some((l) => l.official);
     // A new revision of the record, not news: the camera cooldown stands.
     next.quiet_revisions = (next.quiet_revisions ?? 0) + 1;
     const withdrawnTitles = new Set(held.map((e) => e.observation.title));
     if (withdrawnTitles.has(next.title)) {
       next.title = remaining?.observation.title ?? WITHDRAWN_TEXT;
-      next.summary = remaining?.observation.summary ?? '';
+      // Fork: a retracted id's summary is settled by withdrawOwnFacts.
+      if (!trigger) next.summary = remaining?.observation.summary ?? '';
+    }
+    if (trigger) {
+      next.observation_count += 1;
+      next.last_seen_at = Math.max(
+        next.last_seen_at,
+        trigger.observation.received_at,
+      );
     }
     next.last_change_reasons = ['source_withdrew_report'];
     store.saveEvent(next);
+    if (trigger)
+      store.saveObservation(
+        {
+          ...trigger.observation,
+          title: WITHDRAWN_TEXT,
+          summary: '',
+          withdrawn: true,
+        },
+        { ...trigger.link, material: true },
+      );
     for (const { observation } of held)
       store.redactObservation(observation.observation_id, {
         title: WITHDRAWN_TEXT,
@@ -561,7 +736,7 @@ export function createIntelEngine({ store, now, settings = {} }) {
     store.redactRevisions(eventId, withdrawnTitles, WITHDRAWN_TEXT);
     snapshotRevision(
       next,
-      held[0].observation,
+      trigger?.observation ?? held[0].observation,
       ['source_withdrew_report'],
       'source_withdrawn',
     );

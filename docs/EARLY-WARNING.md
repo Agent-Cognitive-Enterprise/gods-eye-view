@@ -112,6 +112,10 @@ both the map layer and intel ingestion, so the repository is still watched once.
    moved aside and replaced, never fatal.
 9. **Retraction authority.** Only an official source or the claim's own
    lineage can retract; anyone else's "false" makes the event `disputed`.
+   An official retraction under a feed-native id (a deleted USGS event)
+   speaks for that id alone: it acts only on the event carrying the id, is
+   ignored when there is none, and on an event other sources also report it
+   withdraws its own part. An event so retracted takes no other report.
 
 ## Fast Intelligence
 
