@@ -21,8 +21,9 @@ export function autopilotIsOn(doc = globalThis.document) {
 
 /**
  * The `smartLayers` option for createApplicationTools with the Autopilot hold
- * added. `false` (Smart Layers not built) stays `false`; a host object keeps
- * its own fields and its own `paused`, which still pauses as before.
+ * added. `false` (Smart Layers not built) stays `false`. A host object is
+ * kept whole, behind a thin object that inherits from it, so its methods and
+ * getters (own or inherited) still answer, and its own `paused` still pauses.
  * @param {false | object | undefined} smartLayers
  * @param {() => Document | null | undefined} [docOf]
  */
@@ -33,8 +34,10 @@ export function withAutopilotHold(
   if (smartLayers === false) return false;
   const host =
     smartLayers && typeof smartLayers === 'object' ? smartLayers : {};
-  return {
-    ...host,
-    paused: () => autopilotIsOn(docOf()) || Boolean(host.paused?.()),
-  };
+  const held = Object.create(host);
+  Object.defineProperty(held, 'paused', {
+    value: () => autopilotIsOn(docOf()) || Boolean(host.paused?.()),
+    enumerable: true,
+  });
+  return held;
 }

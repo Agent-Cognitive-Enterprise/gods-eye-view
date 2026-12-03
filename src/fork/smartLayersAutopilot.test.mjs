@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import test from 'node:test';
 import { createSmartLayersController } from '../smartLayers/controller.js';
 import { LAYER_POLICY, SETTLE_MS } from '../smartLayers/policy.js';
@@ -159,6 +160,50 @@ test('withAutopilotHold keeps false, keeps host fields and still honours the hos
   assert.equal(host.paused(), false);
   hostPaused = true;
   assert.equal(host.paused(), true);
+
+  // A class-instance host keeps its methods, getters and `this`.
+  class Host {
+    constructor() {
+      this.events = [];
+    }
+    get session() {
+      return `session-${this.events.length}`;
+    }
+    onEvent(event) {
+      this.events.push(event);
+    }
+  }
+  const instance = new Host();
+  const held = withAutopilotHold(instance, () => doc);
+  held.onEvent('a');
+  assert.deepEqual(instance.events, ['a']);
+  assert.equal(held.session, 'session-1');
+  assert.equal(held.paused(), false);
+  doc.classes.add(AUTOPILOT_ON_CLASS);
+  assert.equal(held.paused(), true);
+});
+
+test('the standalone app passes the held Smart Layers host to the application tools', () => {
+  // A merge that drops or reorders this line would let Smart Layers move
+  // layers under Autopilot again; the controller test above cannot see that.
+  const source = fs.readFileSync(
+    new URL('../standalone/tools.js', import.meta.url),
+    'utf8',
+  );
+  assert.match(
+    source,
+    /import \{ withAutopilotHold \} from '\.\.\/fork\/smartLayersAutopilot\.js';/,
+  );
+  const spread = source.indexOf('...options,');
+  const held = source.indexOf(
+    'smartLayers: withAutopilotHold(options?.smartLayers)',
+  );
+  assert.ok(spread >= 0 && held > spread, 'the hold comes after ...options');
+  assert.equal(
+    source.slice(held).includes('...options,'),
+    false,
+    'nothing spreads options over the hold',
+  );
 });
 
 test('Smart Layers changes no layer while Autopilot is on, and works again once it is off', async () => {

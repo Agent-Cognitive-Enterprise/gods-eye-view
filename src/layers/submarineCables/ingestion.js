@@ -4,6 +4,10 @@ import { featureReference, normalizeFeatures } from './geometry.js';
 import { cableRecordReference } from './records.js';
 import { ensureGeoidReady } from '../../data/geoid.js';
 
+// Fork: the geoid grid loads once per page (src/data/geoid.js); true once
+// that load has succeeded or failed.
+let geoidSettled = false;
+
 function featureCount(features, referenceOf) {
   return new Set(features.filter(referenceOf).map((feature) => feature.id))
     .size;
@@ -30,7 +34,15 @@ export function createIngestion({ state, parts, source }) {
 
     // Fork: the geoid grid puts undraped cable lines at sea level
     // (rendering.js); a failed grid load leaves them at ellipsoid height 0.
-    const geoidReady = ensureGeoidReady().catch(() => null);
+    // Once the grid load has settled, a load from the cached JSON draws
+    // without waiting, as upstream's does.
+    const geoidReady = geoidSettled
+      ? null
+      : ensureGeoidReady()
+          .catch(() => null)
+          .finally(() => {
+            geoidSettled = true;
+          });
     try {
       let cableJson = state._cachedCableJson;
       let landingJson = state._cachedLandingJson;
@@ -51,8 +63,10 @@ export function createIngestion({ state, parts, source }) {
         state._cachedLandingJson = landingJson;
       }
 
-      await geoidReady;
-      if (!owns()) return;
+      if (geoidReady) {
+        await geoidReady;
+        if (!owns()) return;
+      }
 
       const cableFeatures = normalizeFeatures(cableJson, 'cable');
       const landingFeatures = normalizeFeatures(landingJson, 'landing');
