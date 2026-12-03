@@ -56,22 +56,19 @@ const propColor = (value) =>
 const given = (value) => value !== undefined && value !== null;
 
 /**
- * How wide a cable is drawn.
+ * A cable is drawn as a thin line in its own colour, as cable maps draw them;
+ * a click finds it within `CABLE_CLICK_WINDOW_PX` (interaction.js).
  *
- * Fork: 2.5 px as before upstream's 8 px pipes (the user found those too
- * thick), and without upstream's dark edges. An outlined line draws by its own
- * material, outside the draw port's batches (its settles() and
- * batchable()), and the bundled cables come in 534 colours:
- * some 500 draws on the terrain globe and a ground primitive per cable part
- * on photoreal, in place of one batch, the cost the fork's 11-05 lag fix
- * removed. Plain solid lines keep the batches.
+ * Fork: 2.5 px, the width the user chose, where upstream draws 2 px. Keep the
+ * line solid with no outline: an outlined line draws by its own material,
+ * outside the draw port's batches, and the bundled cables come in 534
+ * colours (the cost the fork's 11-05 lag fix removed).
  */
 const CABLE_WIDTH_PX = 2.5;
 
 /**
  * How a line draws. A cable with a reference takes the cable's own colour
- * (or the base colour) and one width, whatever the feature
- * asks; every other
+ * (or the base colour) and one width, whatever the feature asks; every other
  * line keeps the GeoJSON styling it always had: the source's colour,
  * overridable by the feature's simplestyle `stroke`, `stroke-opacity` and
  * `stroke-width`, draped on every surface.

@@ -638,7 +638,14 @@ function createCableHarness({
       clockMs += ms;
     },
     click(drawHit, ground = null) {
-      clickHandler?.({ drawHit, pick: null, ground: () => ground });
+      clickHandler?.({
+        drawHit,
+        pick: null,
+        ground: () => ground,
+        surface: !drawHit,
+        // Nothing else drawn near the click.
+        windowHit: () => ({ id: null, drawHit: null, surface: true }),
+      });
     },
     async load() {
       layer.enable(viewer);
@@ -741,8 +748,9 @@ test('cables, landing pins and references draw as their entities did', async () 
 
   const [line] = env.set('lines').items.values();
   assert.equal(line.mode, 'draped');
-  // Fork: 2.5 px and solid, without upstream's 8 px darker-edged pipe, so
-  // the line stays in the draw port's batches (rendering.js CABLE_WIDTH_PX).
+  // A thin line in the cable's colour, no edges, as cable maps draw them.
+  // Fork: 2.5 px (the user's width; upstream draws 2), solid, so the line
+  // stays in the draw port's batches (rendering.js CABLE_WIDTH_PX).
   assert.equal(line.widthPx, 2.5);
   assert.deepEqual(line.style, {
     kind: 'solid',
