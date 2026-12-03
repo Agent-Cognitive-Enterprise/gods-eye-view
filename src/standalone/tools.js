@@ -2,6 +2,7 @@ import { createAssetDirectorySource } from '../director/packs/source.js';
 import { createApplicationTools } from '../app/tools.js';
 import { startStandaloneChrome } from './startupChrome.js';
 import { loadToolCatalog } from './toolCatalog.js';
+import { withAutopilotHold } from '../fork/smartLayersAutopilot.js';
 export function createStandaloneTools(options) {
   return createApplicationTools({
     startChrome: startStandaloneChrome,
@@ -17,6 +18,8 @@ export function createStandaloneTools(options) {
       },
     },
     ...options,
+    // Fork: Smart Layers holds still while Autopilot is on.
+    smartLayers: withAutopilotHold(options?.smartLayers),
     voice: {
       // Local voice (fork feature) is offered only when the server says its
       // speech services run on this computer.
