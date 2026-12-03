@@ -6,15 +6,10 @@ import {
 export const ACTION_DESCRIPTIONS = {
   fly_to_location: {
     description:
-      "Fly the God's Eye View camera to a known city, geocoded country/region/city/landmark, or explicit WGS84 coordinate. Countries/cities frame the whole place; landmarks/buildings use close framing.",
+      "Fly the God's Eye View camera to a geocoded country/region/city/landmark, or explicit WGS84 coordinate. Countries/cities frame the whole place; landmarks/buildings use close framing.",
     $position: 1,
     parameters: {
       properties: {
-        locationId: {
-          description:
-            'Known city preset ID. Use when the requested place matches one of these cities.',
-          $position: 2,
-        },
         query: {
           description:
             'Plain place search query, e.g. "London", "Eiffel Tower", or "Dubai Marina". "pointer" = the spot under the cursor.',
@@ -725,8 +720,53 @@ export const ACTION_DESCRIPTIONS = {
           description: 'true = turn off layers on, then answer.',
           $position: 1,
         },
+        spotlight: {
+          description: 'True also spotlights matches.',
+          $position: 1,
+        },
       },
     },
+  },
+  spotlight_entities: {
+    description:
+      'Highlight matching live contacts and dim the rest ("highlight all Delta flights").',
+    $position: 1,
+    parameters: {
+      properties: {
+        query: {
+          description: 'Request text.',
+          $position: 1,
+        },
+        layer: {
+          description: 'Layer id.',
+          $position: 1,
+        },
+        operator: {
+          description: 'Airline or operator.',
+          $position: 1,
+        },
+        callsignPrefix: {
+          description: 'Callsign prefix.',
+          $position: 1,
+        },
+        aircraftClass: {
+          description: 'Aircraft class.',
+          $position: 1,
+        },
+        filters: {
+          description: 'ANDed filters, as analyst_query.',
+          $position: 1,
+        },
+        label: {
+          description: 'HUD chip label.',
+          $position: 1,
+        },
+      },
+    },
+  },
+  clear_spotlight: {
+    description: 'Clear the active spotlight.',
+    $position: 1,
   },
   next_iss_pass: {
     description:

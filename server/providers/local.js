@@ -56,12 +56,14 @@ import { layerCountsEndpoint } from './common/layerCounts.js';
  * Construct the local provider plugins in their established order.
  * `realtime` configures OpenAI; `gemini` explicitly opts into Gemini Live.
  * `nominatimStorageDir` is the absolute geocode cache directory; it defaults
- * to NOMINATIM_CACHE_DIR.
+ * to NOMINATIM_CACHE_DIR. `layerCountWarmup: false` keeps `/api/layer-counts`
+ * to cached data only.
  */
 function localProviderPlugins({
   realtime,
   gemini,
   nominatimStorageDir = NOMINATIM_CACHE_DIR,
+  layerCountWarmup = true,
 } = {}) {
   // One GhostMaps watcher serves both the map layer and early-warning ingestion.
   const ghostMapsWatcher = createGhostMapsWatcher();
@@ -74,7 +76,8 @@ function localProviderPlugins({
   if (isolated) exitWithLauncher();
   const countReaders = {};
   function withCount(layerId, provider) {
-    countReaders[layerId] = provider.api.readLayerCount;
+    const { readLayerCount: read, warmLayerCount: warm } = provider.api;
+    countReaders[layerId] = { read, warm: layerCountWarmup ? warm : undefined };
     return provider;
   }
   return [

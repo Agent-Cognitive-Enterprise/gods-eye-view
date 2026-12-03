@@ -60,7 +60,11 @@
     "{utc} UTC",
     "UTC",
     "FL{n}",
-    "2–10%"
+    "2–10%",
+    "MMSI {id}",
+    "SQK {code}",
+    "V/S",
+    "{layers} +{count}"
   ],
   "de": [
     "1090 MHz",
@@ -330,7 +334,20 @@
     "Server",
     "{value} h",
     "{value} min",
-    "{value} ms"
+    "{value} ms",
+    "GLOBAL",
+    "MMSI {id}",
+    "Max",
+    "Min",
+    "ROUTE",
+    "SAT",
+    "SQK {code}",
+    "V/S",
+    "{value} FPM",
+    "{value} M",
+    "smart layers|AUTO",
+    "smart layers|Live",
+    "{layers} +{count}"
   ],
   "es": [
     "1 min/s",
@@ -549,7 +566,17 @@
     "CPU {before} → {after}",
     "{value} h",
     "{value} min",
-    "{value} ms"
+    "{value} ms",
+    "GLOBAL",
+    "MMSI {id}",
+    "SAT",
+    "SQK {code}",
+    "V/S",
+    "{value} FPM",
+    "{value} M",
+    "smart layers|AUTO",
+    "{layers} +{count}",
+    "view band|CONTINENTAL"
   ],
   "fr": [
     "1 min/s",
@@ -845,7 +872,21 @@
     "CPU {before} → {after}",
     "{value} h",
     "{value} min",
-    "{value} ms"
+    "{value} ms",
+    "Dense",
+    "MMSI {id}",
+    "Max",
+    "Min",
+    "ROUTE",
+    "SAT",
+    "SQK {code}",
+    "V/S",
+    "[ ] CONTACT",
+    "{value} FPM",
+    "{value} M",
+    "smart layers|AUTO",
+    "{layers} +{count}",
+    "view band|GLOBE"
   ],
   "it": [
     "1 min/s",
@@ -1111,7 +1152,19 @@
     "Server",
     "{value} h",
     "{value} min",
-    "{value} ms"
+    "{value} ms",
+    "MMSI {id}",
+    "Max",
+    "Min",
+    "SAT",
+    "SQK {code}",
+    "V/S",
+    "{value} FPM",
+    "{value} M",
+    "smart layers|AUTO",
+    "smart layers|Replay",
+    "smart layers|Live",
+    "{layers} +{count}"
   ],
   "ja": [
     "1090 MHz",
@@ -1204,7 +1257,13 @@
     "> 10%",
     "{value} km²",
     "AI",
-    "CPU {before} → {after}"
+    "CPU {before} → {after}",
+    "MMSI {id}",
+    "SQK {code}",
+    "V/S",
+    "{value} FPM",
+    "{value} M",
+    "{layers} +{count}"
   ],
   "pt": [
     "1 min/s",
@@ -1433,7 +1492,17 @@
     "CPU {before} → {after}",
     "{value} h",
     "{value} min",
-    "{value} ms"
+    "{value} ms",
+    "GLOBAL",
+    "MMSI {id}",
+    "SAT",
+    "SQK {code}",
+    "V/S",
+    "{value} FPM",
+    "{value} M",
+    "smart layers|AUTO",
+    "{layers} +{count}",
+    "view band|CONTINENTAL"
   ],
   "ru": [
     "1900–1945",
@@ -1484,7 +1553,11 @@
     "FL{n}",
     "< 2%",
     "2–10%",
-    "> 10%"
+    "> 10%",
+    "MMSI {id}",
+    "SQK {code}",
+    "V/S",
+    "{layers} +{count}"
   ],
   "sv": [
     "STATION",
@@ -1704,7 +1777,18 @@
     "Server",
     "{value} h",
     "{value} min",
-    "{value} ms"
+    "{value} ms",
+    "MMSI {id}",
+    "Max",
+    "Min",
+    "SAT",
+    "SQK {code}",
+    "V/S",
+    "{value} FPM",
+    "{value} M",
+    "smart layers|AUTO",
+    "smart layers|Live",
+    "{layers} +{count}"
   ],
   "uk": [
     "1900–1945",
@@ -1749,7 +1833,11 @@
     "FL{n}",
     "< 2%",
     "2–10%",
-    "> 10%"
+    "> 10%",
+    "MMSI {id}",
+    "SQK {code}",
+    "V/S",
+    "{layers} +{count}"
   ],
   "zh-CN": [
     "1090 MHz",
@@ -1840,7 +1928,11 @@
     "< 2%",
     "2–10%",
     "> 10%",
-    "CPU {before} → {after}"
+    "CPU {before} → {after}",
+    "MMSI {id}",
+    "SQK {code}",
+    "V/S",
+    "{layers} +{count}"
   ],
   "zh-Hant": [
     "1090 MHz",
@@ -1931,7 +2023,11 @@
     "< 2%",
     "2–10%",
     "> 10%",
-    "CPU {before} → {after}"
+    "CPU {before} → {after}",
+    "MMSI {id}",
+    "SQK {code}",
+    "V/S",
+    "{layers} +{count}"
   ],
   "he": [
     "{speed} kn",
@@ -2050,6 +2146,10 @@
     "{utc} UTC",
     "UTC",
     "FL{n}",
-    "2–10%"
+    "2–10%",
+    "MMSI {id}",
+    "SQK {code}",
+    "V/S",
+    "{layers} +{count}"
   ]
 }

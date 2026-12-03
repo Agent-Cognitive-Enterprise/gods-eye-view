@@ -296,6 +296,8 @@ export class LayerPanel {
     hasRowControls,
     weatherClock,
     finder,
+    isAutoLayer = () => false,
+    pinLayer = () => {},
   }) {
     this._ownFinder = finder ?? createLayerFinder();
     this.finder = this._ownFinder;
@@ -306,6 +308,9 @@ export class LayerPanel {
     this.setLayerParams = setLayerParams;
     this._rowControlsFor = getRowControls;
     this.hasRowControls = hasRowControls;
+    this._isAutoLayer =
+      typeof isAutoLayer === 'function' ? isAutoLayer : () => false;
+    this._pinLayer = typeof pinLayer === 'function' ? pinLayer : () => {};
     this._generation = 0;
     this._removers = [];
     this._destroyed = false;
@@ -741,6 +746,7 @@ export class LayerPanel {
         items,
         filtered,
         onToggle: (layerId) => this._toggle(layerId, generation),
+        onPin: (layerId) => this._pin(layerId, generation),
         onChip: (layerId, chipId) =>
           this._selectChip(layerId, chipId, generation),
         onListItem: (layerId, itemId) =>
@@ -763,6 +769,17 @@ export class LayerPanel {
       toggle.ariaDisabled = true;
       toggle.ariaBusy = true;
     }
+    const name = panelLabel(layer);
+    const active = layer.enabled || layer.lifecycleState === 'enabling';
+    const auto =
+      active && this._isAutoLayer(layer.id)
+        ? {
+            text: t('AUTO', { context: 'smart layers' }),
+            title: t('{name}: on automatically. Click to keep it on.', {
+              name,
+            }),
+          }
+        : null;
     return {
       key: layer.id,
       id: layer.id,
@@ -770,7 +787,8 @@ export class LayerPanel {
       englishName: englishPanelLabel(layer),
       libraryEntry: layer.libraryEntryId || null,
       icon: layer.icon,
-      name: panelLabel(layer),
+      name,
+      auto,
       count: row.count ? presentLayerCount(layer.stats) : null,
       toggle,
       meta: this._buildMetaText(layer),
@@ -844,6 +862,15 @@ export class LayerPanel {
         : null,
       list: controls?.list || null,
     };
+  }
+
+  async _pin(id, generation) {
+    if (this._destroyed || this._generation !== generation) return;
+    try {
+      await this._pinLayer(id);
+    } catch (error) {
+      console.warn(`[Data] ${id} pin error:`, error);
+    }
   }
 
   async _toggle(id, generation) {
@@ -935,6 +962,7 @@ export class LayerPanel {
         .map((layer) => ({
           id: layer.id,
           icon: layer.icon,
+          auto: Boolean(this._isAutoLayer?.(layer.id)),
           ...this._rowControlsFor(layer.id),
         })),
     );
