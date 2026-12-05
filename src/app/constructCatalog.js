@@ -8,6 +8,7 @@ import { createWindLayer } from '../layers/wind/index.js';
 import { createLayerCatalog } from './catalog.js';
 import { layerPlacement } from '../data/placementProvider.js';
 import { LAYER_STATE_REGISTRY } from '../data/layerState.js';
+import { LOCAL_ONLY_LAYER_METADATA } from '../data/localOnlyLayers.js';
 import { createMilitaryRegistry } from '../layers/aircraft/classification.js';
 import { createApplicationFlights } from './layers/flights.js';
 import { createApplicationMilitary } from './layers/militaryFlights.js';
@@ -51,24 +52,6 @@ import { localGeoJsonServices } from './localGeojsonServices.js';
 import { createBhoteKoshiEventLayer } from '../data/bhoteKoshiEvent.js';
 import { createBhoteKoshiLocatorLayer } from '../data/bhoteKoshiLocator.js';
 import { FORK_ENGINE_LAYER_IDS, forkEngineWanted } from '../fork/engine.js';
-
-/**
- * Hardware-local layers are registered like any other but never enter share
- * links or stored layer state: another browser cannot have this receiver.
- */
-const LOCAL_ONLY_LAYER_METADATA = Object.freeze([
-  Object.freeze({ id: 'local-adsb', disposition: 'local-only' }),
-  // Fork: aggregate air/sea traffic, remembered per browser, not in links.
-  Object.freeze({ id: 'air-traffic', disposition: 'local-only' }),
-  Object.freeze({ id: 'sea-traffic', disposition: 'local-only' }),
-  Object.freeze({ id: 'warning-areas', disposition: 'local-only' }),
-  Object.freeze({ id: 'traffic-anomalies', disposition: 'local-only' }),
-  Object.freeze({ id: 'gnss-ship-regions', disposition: 'local-only' }),
-  // Fork: banking-access disruptions, remembered per browser, not in links.
-  Object.freeze({ id: 'banking-access', disposition: 'local-only' }),
-  // Voice search results belong to this session, like a receiver to this machine.
-  Object.freeze({ id: 'osm-places', disposition: 'local-only' }),
-]);
 
 /** Serialization metadata for every layer the application catalog constructs. */
 export const APPLICATION_LAYER_METADATA = Object.freeze([
@@ -185,6 +168,8 @@ export function createApplicationCatalog({
           source: sources['air-quality'],
           // Optional: a host's model field (src/layers/airQuality/field.js).
           fieldSource: sources['air-quality-field'] ?? null,
+          // Optional: the model's value where no station is near (spotModel.js).
+          modelSource: sources['air-quality-model'] ?? null,
         }),
         createApplicationFirePerimeters({
           ...perimeterOptions,
@@ -237,7 +222,11 @@ export function createApplicationCatalog({
           providers: streetLevelProviders,
         }),
         satellites,
-        createApplicationLaunches({ source: sources.launches, satellites }),
+        createApplicationLaunches({
+          source: sources.launches,
+          satellites,
+          groundFloor: surface.groundFloor,
+        }),
         createApplicationTraffic({ source: sources.traffic, surface }),
         createApplicationCctv({ surface, source: sources.cctv }),
         createApplicationRadio({ surface, source: sources.radio }),
