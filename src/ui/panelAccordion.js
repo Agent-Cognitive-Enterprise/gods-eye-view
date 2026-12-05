@@ -11,6 +11,12 @@ const PANEL_COMPANIONS = Object.freeze({
  */
 const DOCKED_PANELS = Object.freeze(new Set(['live-tv-panel']));
 
+/**
+ * Fork: the right rail's panel that the one-panel rule keeps open when no
+ * panel was just opened or holds focus (the AUTOPILOT queue and overview).
+ */
+export const FORK_DEFAULT_OWNER_ID = 'intel-panel';
+
 /** @param {string} id Panel id. */
 export const isDockedPanel = (id) => DOCKED_PANELS.has(id);
 
@@ -58,6 +64,9 @@ export function settleSideAccordion({
   const owner =
     expanded.find((panel) => panel.id === preferredPanelId) ||
     expanded.find((panel) => panel.contains(documentRef?.activeElement)) ||
+    // Fork: with no panel just opened or focused, AUTOPILOT keeps the right
+    // rail rather than the top panel (CONTEXT, open by default since v0.4.0).
+    expanded.find((panel) => panel.id === FORK_DEFAULT_OWNER_ID) ||
     expanded[0];
   for (const panel of expanded) {
     if (panel === owner || arePanelCompanions(panel.id, owner.id)) continue;

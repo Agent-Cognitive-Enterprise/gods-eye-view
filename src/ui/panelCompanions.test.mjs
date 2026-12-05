@@ -125,3 +125,20 @@ test('LIVE TV is docked: never closed by the one-panel rule, and closes nothing'
   );
   assert.deepEqual(settle([panel('live-tv-panel')], 'live-tv-panel'), []);
 });
+
+test('with no panel just opened, AUTOPILOT keeps the right rail, not CONTEXT above it', () => {
+  // CONTEXT opens by default since upstream v0.4.0 and is laid out first.
+  const right = () => [panel('global-context-panel'), panel('intel-panel')];
+  assert.deepEqual(settle(right(), null), ['global-context-panel']);
+  // A panel the user opened still wins, CONTEXT included.
+  assert.deepEqual(settle(right(), 'global-context-panel'), ['intel-panel']);
+  // AUTOPILOT folded or hidden: the top panel keeps the rail, as upstream's.
+  assert.deepEqual(
+    settle([panel('global-context-panel'), panel('intel-panel', true)], null),
+    [],
+  );
+  assert.deepEqual(
+    settle([panel('data-panel'), panel('scene-panel')], null),
+    ['scene-panel'],
+  );
+});

@@ -1108,7 +1108,6 @@ watch(contextOpen, (open) => open || pinned.releaseNotice());
       <WorldOverview />
     </RailPanel>
     <RailPanel id="global-context-panel" :title="t('CONTEXT')" :data-context-moving="contextOpen && showInspect && entityCards.viewMoving ? 'true' : undefined" sideways scroll rail-scroller>
-
         <!-- Folded, the name opens the panel too, not only the ◀ button. -->
         <template #title>
           <UiButton v-if="!contextOpen" class="ui-panel__title panel-title context-title-open" :label="t('Expand {name}', { name: t('CONTEXT') })" :native-title="false" @click="openContext">{{ t('CONTEXT') }}</UiButton>
