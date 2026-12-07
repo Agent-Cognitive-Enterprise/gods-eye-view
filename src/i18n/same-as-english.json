@@ -350,7 +350,9 @@
     "smart layers|Live",
     "{layers} +{count}",
     "County",
-    "Sentinel-2 L2A"
+    "Sentinel-2 L2A",
+    "Auto",
+    "Display quality|Ultra"
   ],
   "es": [
     "1 min/s",
@@ -580,7 +582,9 @@
     "smart layers|AUTO",
     "{layers} +{count}",
     "view band|CONTINENTAL",
-    "transit category|Metro"
+    "transit category|Metro",
+    "Auto",
+    "Display quality|Ultra"
   ],
   "fr": [
     "1 min/s",
@@ -894,7 +898,9 @@
     "transit category|Bus",
     "{n} images",
     "Cause",
-    "Personnel"
+    "Personnel",
+    "Auto",
+    "Display quality|Ultra"
   ],
   "it": [
     "1 min/s",
@@ -1176,7 +1182,9 @@
     "transit category|Metro",
     "transit category|Tram",
     "Sentinel-2 L2A",
-    "{metres} per pixel"
+    "{metres} per pixel",
+    "Auto",
+    "Display quality|Ultra"
   ],
   "ja": [
     "1090 MHz",
@@ -1516,7 +1524,9 @@
     "smart layers|AUTO",
     "{layers} +{count}",
     "view band|CONTINENTAL",
-    "Sentinel-2 L2A"
+    "Sentinel-2 L2A",
+    "Auto",
+    "Display quality|Ultra"
   ],
   "ru": [
     "1900–1945",
@@ -1806,7 +1816,9 @@
     "{layers} +{count}",
     "County",
     "Sentinel-2 L2A",
-    "{metres} per pixel"
+    "{metres} per pixel",
+    "Auto",
+    "Display quality|Ultra"
   ],
   "uk": [
     "1900–1945",
