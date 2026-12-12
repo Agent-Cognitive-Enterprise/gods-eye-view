@@ -5,6 +5,7 @@ import {
   mergeBoundaries,
   mergeIconList,
   mergeLocale,
+  mergeSameAsEnglish,
   mergeText,
   ruleFor,
 } from '../../scripts/merge-resolvers.mjs';
@@ -342,6 +343,57 @@ test('package boundaries refuse what the lists cannot settle', () => {
   );
 });
 
+test('the same-as-English lists keep what each side added or removed', () => {
+  const base = { de: ['CCTV', 'FLIR', 'Old'], fr: ['CCTV'], sv: ['GEO'] };
+  const ours = {
+    de: ['CCTV', 'FLIR', 'AIS'],
+    fr: ['CCTV', 'NOTAM'],
+    sv: ['GEO'],
+  };
+  const upstream = {
+    de: ['Auto', 'CCTV', 'FLIR', 'Old'],
+    fr: ['CCTV'],
+    it: ['CCTV'],
+  };
+  delete upstream.sv;
+  const out = mergeSameAsEnglish({
+    base: locale(base),
+    ours: locale(ours),
+    upstream: locale(upstream),
+  });
+  assert.deepEqual(out.notes, []);
+  assert.deepEqual(JSON.parse(out.text), {
+    // Upstream's order; ours removed Old and added AIS.
+    de: ['Auto', 'CCTV', 'FLIR', 'AIS'],
+    fr: ['CCTV', 'NOTAM'],
+    it: ['CCTV'],
+    // sv: upstream removed it and ours left it as it was.
+  });
+  assert.equal(out.text, locale(JSON.parse(out.text)));
+});
+
+test('the same-as-English lists refuse what a set merge cannot settle', () => {
+  const base = { de: ['CCTV'] };
+  const removedAndChanged = mergeSameAsEnglish({
+    base: locale(base),
+    ours: locale({ de: ['CCTV', 'AIS'] }),
+    upstream: locale({}),
+  });
+  assert.match(removedAndChanged.refused, /"de" was removed on one side/);
+  const notList = mergeSameAsEnglish({
+    base: locale(base),
+    ours: locale({ de: 'CCTV' }),
+    upstream: locale(base),
+  });
+  assert.match(notList.refused, /ours side's "de" is not a list of strings/);
+  const layout = mergeSameAsEnglish({
+    base: locale(base),
+    ours: JSON.stringify(base),
+    upstream: locale(base),
+  });
+  assert.match(layout.refused, /not laid out as this rule writes it/);
+});
+
 test('rules are picked by path', () => {
   assert.equal(ruleFor('src/i18n/locales/sv.json').name, 'locale catalog');
   assert.equal(ruleFor('index.html').name, 'icon list');
@@ -349,7 +401,10 @@ test('rules are picked by path', () => {
     ruleFor('scripts/package-boundaries.json').name,
     'package boundaries',
   );
-  assert.equal(ruleFor('src/i18n/same-as-english.json'), null);
+  assert.equal(
+    ruleFor('src/i18n/same-as-english.json').name,
+    'same-as-english list',
+  );
   assert.equal(ruleFor('src/i18n/locales/sub/x.json'), null);
   assert.equal(ruleFor('dev/conformance/index.html'), null);
   assert.equal(ruleFor('package.json'), null);

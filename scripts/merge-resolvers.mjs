@@ -3,7 +3,8 @@
 //
 // Both sides keep adding to the same few lists: translations at the end of each
 // locale catalog, icon names on index.html's one Material Symbols line, module
-// paths in scripts/package-boundaries.json. Git sees two additions in the same
+// paths in scripts/package-boundaries.json, messages allowed to stay English in
+// src/i18n/same-as-english.json. Git sees two additions in the same
 // place and stops, though nothing needs deciding. Each rule here merges one of
 // those files three ways (merge base, ours, upstream) and returns the text, or
 // refuses with a reason, and the conflict is then left for a person as before.
@@ -319,6 +320,54 @@ export function mergeBoundaries(sides) {
   return { text: formatPrettierJson(out), notes: [] };
 }
 
+/**
+ * src/i18n/same-as-english.json, locale by locale: each locale's list of
+ * messages allowed to stay English merges as a set, as the boundary lists do
+ * (upstream's list without what ours removed, then what only ours added). A
+ * locale one side removed while the other changed it is refused, as is any
+ * value that is not a list of strings.
+ */
+export function mergeSameAsEnglish(sides) {
+  const parsed = parseAll(sides, formatLocale);
+  if (parsed.why) return refuse(parsed.why);
+  const { base, ours, upstream } = parsed.values;
+  const isList = (v) =>
+    Array.isArray(v) && v.every((x) => typeof x === 'string');
+  for (const [label, value] of Object.entries(parsed.values)) {
+    const bad = Object.keys(value).find((key) => !isList(value[key]));
+    if (bad !== undefined)
+      return refuse(
+        `the ${label} side's ${JSON.stringify(bad)} is not a list of strings`,
+      );
+  }
+  const get = (object, key) =>
+    Object.hasOwn(object, key) ? object[key] : MISSING;
+  const out = {};
+  const keys = [
+    ...Object.keys(upstream),
+    ...Object.keys(ours).filter((key) => !Object.hasOwn(upstream, key)),
+  ];
+  for (const key of keys) {
+    const b = get(base, key);
+    const o = get(ours, key);
+    const t = get(upstream, key);
+    if (same(o, t)) {
+      if (o !== MISSING) out[key] = o;
+    } else if (same(o, b)) {
+      if (t !== MISSING) out[key] = t;
+    } else if (same(t, b)) {
+      if (o !== MISSING) out[key] = o;
+    } else if (o === MISSING || t === MISSING) {
+      return refuse(
+        `locale ${JSON.stringify(key)} was removed on one side and changed on the other`,
+      );
+    } else {
+      out[key] = mergeList(b === MISSING ? [] : b, o, t);
+    }
+  }
+  return { text: formatLocale(out), notes: [] };
+}
+
 /** Which rule, if any, a conflicted path gets. */
 export const RULES = Object.freeze([
   {
@@ -335,6 +384,11 @@ export const RULES = Object.freeze([
     name: 'package boundaries',
     match: (file) => file === 'scripts/package-boundaries.json',
     merge: mergeBoundaries,
+  },
+  {
+    name: 'same-as-english list',
+    match: (file) => file === 'src/i18n/same-as-english.json',
+    merge: mergeSameAsEnglish,
   },
 ]);
 
