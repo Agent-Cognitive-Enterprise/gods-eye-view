@@ -352,7 +352,13 @@
     "County",
     "Sentinel-2 L2A",
     "Auto",
-    "Display quality|Ultra"
+    "Display quality|Ultra",
+    "Workflows",
+    "ha",
+    "in {time}",
+    "km²",
+    "{n} ha",
+    "{n} km²"
   ],
   "es": [
     "1 min/s",
@@ -584,7 +590,11 @@
     "view band|CONTINENTAL",
     "transit category|Metro",
     "Auto",
-    "Display quality|Ultra"
+    "Display quality|Ultra",
+    "ha",
+    "km²",
+    "{n} ha",
+    "{n} km²"
   ],
   "fr": [
     "1 min/s",
@@ -900,7 +910,14 @@
     "Cause",
     "Personnel",
     "Auto",
-    "Display quality|Ultra"
+    "Display quality|Ultra",
+    "ha",
+    "km²",
+    "Centre",
+    "Points",
+    "{n} ha",
+    "{n} km²",
+    "Rectangle"
   ],
   "it": [
     "1 min/s",
@@ -1184,7 +1201,11 @@
     "Sentinel-2 L2A",
     "{metres} per pixel",
     "Auto",
-    "Display quality|Ultra"
+    "Display quality|Ultra",
+    "ha",
+    "km²",
+    "{n} ha",
+    "{n} km²"
   ],
   "ja": [
     "1090 MHz",
@@ -1284,7 +1305,11 @@
     "{value} FPM",
     "{value} M",
     "{layers} +{count}",
-    "Sentinel-2 L2A"
+    "Sentinel-2 L2A",
+    "ha",
+    "km²",
+    "{n} ha",
+    "{n} km²"
   ],
   "pt": [
     "1 min/s",
@@ -1526,7 +1551,11 @@
     "view band|CONTINENTAL",
     "Sentinel-2 L2A",
     "Auto",
-    "Display quality|Ultra"
+    "Display quality|Ultra",
+    "ha",
+    "km²",
+    "{n} ha",
+    "{n} km²"
   ],
   "ru": [
     "1900–1945",
@@ -1818,7 +1847,11 @@
     "Sentinel-2 L2A",
     "{metres} per pixel",
     "Auto",
-    "Display quality|Ultra"
+    "Display quality|Ultra",
+    "ha",
+    "km²",
+    "{n} ha",
+    "{n} km²"
   ],
   "uk": [
     "1900–1945",
@@ -1964,7 +1997,8 @@
     "SQK {code}",
     "V/S",
     "{layers} +{count}",
-    "Sentinel-2 L2A"
+    "Sentinel-2 L2A",
+    "{n} km²"
   ],
   "zh-Hant": [
     "1090 MHz",
@@ -2060,7 +2094,8 @@
     "SQK {code}",
     "V/S",
     "{layers} +{count}",
-    "Sentinel-2 L2A"
+    "Sentinel-2 L2A",
+    "{n} km²"
   ],
   "he": [
     "{speed} kn",

@@ -252,22 +252,28 @@ export class FlightRecords {
       (!Number.isFinite(baro_alt) &&
         !Number.isFinite(geo_alt) &&
         groundModel(typeCode));
-    // Grounded planes with no baro reading sit at 0 m, not the 10 km
-    // airborne default (a parked plane must never float).
+    // `alt` keeps the last baro reading, also after a landing. With none
+    // yet, it is 0 while the contact is seen on the ground and null (unknown)
+    // in the air.
     // NOTE (height-datum fix): `alt` stays the AVIATION field — the sticky
-    // barometric/MSL altitude read by labels (FL/altitude readout),
-    // route-plausibility, and follow-camera range heuristics. It is
+    // barometric/MSL altitude used for labels and route plausibility. It is
     // NEVER overwritten or renamed. Where the aircraft actually RENDERS
     // on the ellipsoidal globe is a SEPARATE value (renderAltitudeM,
     // below) — geo_altitude when OpenSky reports it (already WGS84
     // ellipsoidal), else baro+geoid as a visual fallback, else ground
     // surface when parked. `Cartesian3.fromDegrees` gets renderAltitudeM,
     // never `alt` directly.
-    const alt = stickyNumber(
-      baro_alt,
-      prevMeta?.altitude,
-      onGround ? 0 : 10000,
-    );
+    // Drop the ground fallback on takeoff, even if no new baro reading arrives.
+    const heldAltitude =
+      !onGround && prevMeta?.altitudeInvented === true
+        ? null
+        : prevMeta?.altitude;
+    const alt = stickyNumber(baro_alt, heldAltitude, onGround ? 0 : null);
+    const altitudeInvented =
+      !Number.isFinite(baro_alt) &&
+      (Number.isFinite(heldAltitude)
+        ? prevMeta?.altitudeInvented === true
+        : onGround);
 
     // geoid undulation N: cached per-aircraft (negligible drift — see
     // task brief) once the geoid grid has loaded; unavailable pre-load
@@ -354,9 +360,7 @@ export class FlightRecords {
     //       undulation N (~46 m in London) and back up next poll. `alt` stays
     //       sticky for labels, so holding the last render height keeps the two
     //       layers consistent through the gap.
-    //   (2) otherwise the SAME default policy `alt` already uses, so the two
-    //       never disagree on the genuine "no data yet" case (a never-reported
-    //       aircraft has no prior render height, so it lands here unchanged).
+    //   (2) otherwise 0 m on the ground, or the 10 km airborne default.
     // Neither altitude this poll nor a held reported height: the height below
     // is the airborne default, invented. The tracked trail keeps no point there.
     const renderAltitudeInvented =
@@ -373,9 +377,7 @@ export class FlightRecords {
     ) {
       renderAltitudeM = prevMeta.renderAltitudeM;
     } else {
-      // A grounded contact with nothing better sits at 0 m: `alt` is sticky,
-      // so after a landing it still holds the approach altitude.
-      renderAltitudeM = onGround ? 0 : alt;
+      renderAltitudeM = onGround ? 0 : 10000;
     }
     // Floor low airborne contacts at the local coarse ground. Baro can read below an
     // elevated field, and rollout traffic still reported airborne renders from it.
@@ -416,6 +418,30 @@ export class FlightRecords {
       Boolean(airframe?.routeCallsign) &&
       airframe.routeCallsign === nextCallsign.toUpperCase();
     const fixEpochMs = positionHeld ? judged.accepted.ms : reportedFixMs;
+    // The record's own identity and route ends, held like its callsign: they
+    // show until a lookup answers with its own, which then stays (a
+    // looked-up route wins in queries.js).
+    const ownRegistration =
+      stickyText(observation.registration, airframe?.ownRegistration) || null;
+    const ownOperator =
+      stickyText(observation.operator, airframe?.ownOperator) || null;
+    const ownOrigin =
+      stickyText(airportCode(observation.origin), airframe?.ownOrigin) || null;
+    const ownDestination =
+      stickyText(
+        airportCode(observation.destination),
+        airframe?.ownDestination,
+      ) || null;
+    // What a lookup wrote: the value carried, unless it is the own one.
+    const lookedUpRegistration =
+      airframe?.registration &&
+      airframe.registration !== airframe.ownRegistration
+        ? airframe.registration
+        : null;
+    const lookedUpAirline =
+      routeHeld && airframe.airline && airframe.airline !== airframe.ownOperator
+        ? airframe.airline
+        : null;
     const course = positionHeld
       ? { courseDeg: null, anchor: prevMeta?.courseAnchor ?? null }
       : courseFromFixes(prevMeta?.courseAnchor, {
@@ -430,16 +456,25 @@ export class FlightRecords {
       newestFixMs: this._noteFix(icao24, prevMeta, fixEpochMs),
       callsign: nextCallsign,
       altitude: alt,
+      altitudeInvented,
       // geoAltitudeM/renderAltitudeM are ADDITIVE fields alongside the
       // untouched aviation `altitude` — never rename/replace it (labels,
-      // FL readout, route-plausibility, and follow-camera range math all
-      // still read `altitude`/baro).
+      // FL readout and route plausibility still read `altitude`/baro).
       geoAltitudeM,
       renderAltitudeM,
       renderAltitudeInvented,
       // The feed estimated this position: it places the aircraft, and stands
       // in on the tracked trail only until the next received report.
       estimated: observation.estimated === true,
+      // Not a real aircraft: drawn, but left out of counts and answers
+      // (`isSimulated`).
+      simulated: observation.simulated === true,
+      // A model of its own, by the layer's `contactModels` key: drawn with
+      // it instead of its type's (an unknown key draws by its type).
+      model:
+        typeof observation.model === 'string' && observation.model
+          ? observation.model
+          : null,
       groundM: Number.isFinite(groundM) ? groundM : null,
       onGround,
       // Sticky airborne history: the landed fast-cull only applies to contacts that flew
@@ -509,8 +544,12 @@ export class FlightRecords {
       typeCode,
       typeLookedUp,
       typeName: airframe?.typeName ?? null,
-      registration: airframe?.registration ?? null,
-      airline: routeHeld ? (airframe.airline ?? null) : null,
+      registration: lookedUpRegistration ?? ownRegistration,
+      airline: lookedUpAirline ?? ownOperator,
+      ownRegistration,
+      ownOperator,
+      ownOrigin,
+      ownDestination,
       route: routeHeld ? (airframe.route ?? null) : null,
       routeCallsign: routeHeld ? airframe.routeCallsign : null,
       // Planespotters photo of the tracked airframe (Core asks it directly).
@@ -697,12 +736,21 @@ function airframeFacts(meta) {
     typeName: meta.typeName,
     registration: meta.registration,
     airline: meta.airline,
+    ownRegistration: meta.ownRegistration,
+    ownOperator: meta.ownOperator,
+    ownOrigin: meta.ownOrigin,
+    ownDestination: meta.ownDestination,
     route: meta.route,
     routeCallsign: meta.routeCallsign,
     photo: meta.photo,
     // A station is fixed: its feed's station type is kept across a reset too.
     stationType: meta.stationType ?? null,
   };
+}
+
+/** An airport as a record gives it, a code or `{code}`, by its code. */
+function airportCode(airport) {
+  return typeof airport === 'string' ? airport : airport?.code;
 }
 
 /** An ADS-B emitter category as a feed gives it ("A3", "C1"). */

@@ -1,7 +1,7 @@
 import { createAssetDirectorySource } from '../director/packs/source.js';
 import { createApplicationTools } from '../app/tools.js';
 import { startStandaloneChrome } from './startupChrome.js';
-import { loadToolCatalog } from './toolCatalog.js';
+import { loadToolCatalog, loadWorkflowCatalog } from './toolCatalog.js';
 import { withAutopilotHold } from '../fork/smartLayersAutopilot.js';
 export function createStandaloneTools(options) {
   return createApplicationTools({
@@ -17,6 +17,7 @@ export function createStandaloneTools(options) {
         }),
       },
     },
+    workflowCatalog: loadWorkflowCatalog,
     ...options,
     // Fork: Smart Layers holds still while Autopilot is on.
     smartLayers: withAutopilotHold(options?.smartLayers),
