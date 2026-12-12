@@ -7,6 +7,8 @@ import {
   representativePoint,
 } from './cableEvents.js';
 import {
+  CABLE_FAULT_STEP_M,
+  cableFaultPath,
   cableRouteTargets,
   mergedCableFeatures,
   routeLines,
@@ -550,4 +552,29 @@ test('through the engine: a confirmed cut never turns back into a fault', () => 
     }).records,
   );
   assert.equal(engine.activeEvents()[0].subtype, 'submarine_cable_break');
+});
+
+test('a fault line follows the cable in 50 km steps, not a chord through the Earth', () => {
+  const R = 6_371_000;
+  // About 5,560 km along the equator, then a short leg.
+  const path = cableFaultPath([
+    [0, 0],
+    [50, 0],
+    [50.1, 0.1],
+    [Number.NaN, 3],
+  ]);
+  const deg = (r) => (r * 180) / Math.PI;
+  assert.deepEqual([deg(path[0].lon), deg(path[0].lat)], [0, 0]);
+  const last = path.at(-1);
+  assert.ok(Math.abs(deg(last.lon) - 50.1) < 1e-9);
+  assert.ok(Math.abs(deg(last.lat) - 0.1) < 1e-9);
+  assert.ok(path.length > 110, `${path.length} points`);
+  for (let i = 1; i < path.length; i++) {
+    const step = Math.hypot(
+      path[i].lon - path[i - 1].lon,
+      path[i].lat - path[i - 1].lat,
+    );
+    assert.ok(step * R <= CABLE_FAULT_STEP_M + 1, `step ${i}: ${step * R} m`);
+  }
+  assert.deepEqual(cableFaultPath(null), []);
 });

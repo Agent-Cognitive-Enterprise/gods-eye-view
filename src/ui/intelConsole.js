@@ -52,6 +52,7 @@ import { isTrackingClickGesture } from '../data/trackingClickGesture.js';
 import { FEED_LABELS } from './feedLabels.js';
 import { rootClassSwitch } from '../fork/rootClassSwitch.js';
 import {
+  cableFaultPath,
   cableRouteIndex,
   cableRouteTargets,
   routeFor,
@@ -1206,8 +1207,8 @@ export function createIntelConsole({
       ).withAlpha(Math.max(0.15, target.resolved ? 0.35 : target.opacity));
       const polylines = (routeFor(cableRoutes, id) ?? []).map((points) =>
         cableLines.add({
-          positions: Cesium.Cartesian3.fromDegreesArrayHeights(
-            points.flatMap(([lon, lat]) => [lon, lat, 500]),
+          positions: Cesium.Cartesian3.fromRadiansArrayHeights(
+            cableFaultPath(points).flatMap((p) => [p.lon, p.lat, 500]),
           ),
           width: target.resolved
             ? CABLE_FAULT_WIDTH_RESOLVED_PX

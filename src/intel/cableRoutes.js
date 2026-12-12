@@ -3,6 +3,8 @@
 // only for an event from the cable feed (src/intel/cableEvents.js), so only
 // for an incident an operator or regulator confirmed about its own cable.
 
+import { densifyRhumb } from '../geo/rhumb.js';
+import { toRadians } from '../geo/vector.js';
 import { isCableSubtype } from './taxonomy.js';
 
 const CABLE_ENTITY = /^cable:([a-z0-9][a-z0-9-]{0,119})$/;
@@ -122,4 +124,25 @@ export function routeFor(index, id) {
   if (!index || String(id).length < ENTITY_ID_MAX) return null;
   const found = [...index.keys()].filter((key) => key.startsWith(id));
   return found.length === 1 ? index.get(found[0]) : null;
+}
+
+/** Step along a fault's route, as the cable layer steps its cables. */
+export const CABLE_FAULT_STEP_M = 50_000;
+
+/**
+ * A cable fault's route as the cable layer places the cable: rhumb lines
+ * stepped every 50 km (CABLE_LINE_GRANULARITY_M in
+ * src/layers/submarineCables/policy.js). A straight chord between the
+ * catalogue's points, some of them 5,000 km apart, would sink hundreds of
+ * kilometres under the sea and leave the cable in a tilted view.
+ * @param {number[][]} points [lon, lat] pairs in degrees.
+ * @returns {{lon: number, lat: number}[]} Radians.
+ */
+export function cableFaultPath(points) {
+  const path = [];
+  for (const [lon, lat] of points ?? []) {
+    if (Number.isFinite(lon) && Number.isFinite(lat))
+      path.push({ lon: toRadians(lon), lat: toRadians(lat) });
+  }
+  return densifyRhumb(path, CABLE_FAULT_STEP_M);
 }
