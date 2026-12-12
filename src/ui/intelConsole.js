@@ -63,6 +63,14 @@ const CABLE_CATALOGUE_URL = new URL(
   import.meta.url,
 ).href;
 
+/**
+ * A cable fault's line, wider than the cable under it: since upstream #2224
+ * cable lines (2.5 px, src/fork/cableStyle.js) draw over the surface and over
+ * anything closer, so the fault's red shows on both sides of the cable rather
+ * than on top of it. The cable stays visible down the middle.
+ */
+const CABLE_FAULT_WIDTH_PX = 8;
+const CABLE_FAULT_WIDTH_RESOLVED_PX = 5;
 const PANEL_ID = 'intel-panel';
 const LABEL_SOURCE = 'intel-labels';
 const CARD_SOURCE = 'intel-card';
@@ -1201,7 +1209,9 @@ export function createIntelConsole({
           positions: Cesium.Cartesian3.fromDegreesArrayHeights(
             points.flatMap(([lon, lat]) => [lon, lat, 500]),
           ),
-          width: target.resolved ? 2 : 4,
+          width: target.resolved
+            ? CABLE_FAULT_WIDTH_RESOLVED_PX
+            : CABLE_FAULT_WIDTH_PX,
           material: Cesium.Material.fromType('Color', { color }),
         }),
       );
