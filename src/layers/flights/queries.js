@@ -391,6 +391,11 @@ export function createQueries({
       ...(info?.positionUnconfirmed === true && { positionUnconfirmed: true }),
       // Not a real aircraft: its card says the track is simulated.
       ...(isSimulated(info) && { trackSource: 'simulated' }),
+      // A model of its own the layer draws it with (`contactModels`), for
+      // the card's turning model; absent for one drawn by its type.
+      ...(parts.rendering?._ownModelSpec?.(info) && {
+        ownModel: info.model,
+      }),
       // Latest known general aircraft-message contact, retained if a poll
       // has no time. This is not the receipt time of the current status.
       lastContactAtMs: num(info?.lastContactEpochMs),
@@ -1268,6 +1273,17 @@ export function createQueries({
     },
 
     /**
+     * The spec of a model a contact brings of its own, by its key
+     * (`contactModelSpecs`), as the globe draws it: its GLB bytes (`gltf`),
+     * clip (`animation`) and length; null for a key the layer was not given.
+     * @param {string} key
+     * @returns {?object}
+     */
+    getContactModelSpec(key) {
+      return parts.rendering._ownModelSpec({ model: key });
+    },
+
+    /**
      * Select an aircraft by ICAO24 address as a click on it does: selected
      * with its trail and card, centred once, not followed
      * (src/data/clickSelect.js). A click on the selected one centres it
@@ -1414,6 +1430,15 @@ export function createQueries({
       return true;
     },
 
+    /**
+     * Release follow-camera ownership without clearing the selected aircraft,
+     * its trail, or its Context subject.
+     * @returns {boolean} Whether an aircraft remains selected.
+     */
+    releaseCameraOwnership() {
+      return parts.tracking._releaseCameraOwnership();
+    },
+
     cancelPendingTrackingRestore() {
       parts.tracking._cancelPendingTrackingRestore();
     },
@@ -1430,6 +1455,60 @@ export function createQueries({
       if (!described) return null;
       const { position, ...rest } = described;
       return rest;
+    },
+
+    /**
+     * The tracked aircraft's Earth-fixed drawn position this frame: the
+     * per-frame display cache shared by the tracked billboard, 3D model and
+     * follow camera, never a separate dead-reckoning pass.
+     * @param {{x: number, y: number, z: number}} [result] Receives the position.
+     * @param {{drawnFor?: string, onGround?: boolean, ground?: object}} [drawn]
+     *   Optional identity check (`drawnFor` must match the tracked ICAO24).
+     *   Sets `drawn.onGround`; if `drawn.ground` is provided, populates `lat`,
+     *   `lon`, `altitudeM`, `renderAltitudeM` and `onGround`.
+     * @returns {{x: number, y: number, z: number}|null} Drawn ECEF position,
+     *   or null when nothing is tracked or `drawnFor` does not match.
+     */
+    getTrackedDrawnPosition(result, drawn) {
+      const icao24 = flightState._trackedIcao;
+      if (!icao24) return null;
+      if (drawn?.drawnFor !== undefined) {
+        const expected = String(drawn.drawnFor).trim().toLowerCase();
+        if (!expected || expected !== icao24.toLowerCase()) return null;
+      }
+      // Establish or reuse this frame's single cached display position
+      // (idempotent within one rendered frame via renderedFrames).
+      const display =
+        parts.motion._trackedDisplayPosition(icao24) ||
+        parts.icons._iconPosition(icao24, flightState._scratchTrackedDrawn);
+      const pos =
+        (parts.rendering._modelOwnsVisual(icao24)
+          ? parts.motion._trackedVisualCached()
+          : null) || display;
+      if (!pos) return null;
+      const out = result ?? {};
+      out.x = pos.x;
+      out.y = pos.y;
+      out.z = pos.z;
+      const info = flightState.records.data.get(icao24);
+      const onGround = info?.onGround === true;
+      if (drawn) {
+        drawn.onGround = onGround;
+        if (drawn.ground) {
+          const carto = toLonLatH(pos);
+          if (!carto) return null;
+          drawn.ground.lat = carto.lat;
+          drawn.ground.lon = carto.lon;
+          drawn.ground.altitudeM = Number.isFinite(carto.height)
+            ? carto.height
+            : Number.isFinite(info?.altitude)
+              ? info.altitude
+              : null;
+          drawn.ground.renderAltitudeM = carto.height;
+          drawn.ground.onGround = onGround;
+        }
+      }
+      return out;
     },
 
     /**
@@ -1521,6 +1600,9 @@ export function createQueries({
         retryInSec,
         source: flightState.feed._lastSource,
         coverage: flightState.feed._lastCoverage,
+        loadedCountArea: flightState.feed._loadedCountArea,
+        // The world's count when the snapshot covers it, before filters.
+        worldwideCount: flightState.feed._worldwideCount ?? null,
         // Following the world clock, the snapshot's age is told from its time.
         ...(followsClock(flightState) && { atMs: flightState.now() }),
       };

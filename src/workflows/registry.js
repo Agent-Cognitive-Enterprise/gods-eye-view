@@ -1,7 +1,8 @@
 /**
  * Analysis workflows: each is one tool from the tool catalog
- * (src/tools/catalog.js), plus what it applies to and how its Setup form
- * asks for its arguments. Core registers the workflows that run without a
+ * (src/tools/catalog.js), or a live run that holds something on the map
+ * (`live`), plus what it applies to and how its Setup form asks for its
+ * arguments. Core registers the workflows that run without a
  * server; a host registers its own through the same registry.
  */
 
@@ -21,14 +22,36 @@ export const WORKFLOW_SCOPES = Object.freeze([
 export const WORKFLOW_GROUPS = Object.freeze(['verify', 'detect', 'monitor']);
 /** The drawn shapes an `aoi` run can start from. */
 export const WORKFLOW_GEOMETRY = Object.freeze(['point', 'line', 'polygon']);
-/** The Setup form's control kinds. */
+/**
+ * The Setup form's control kinds. `chips` picks any number of its options
+ * (its value is a list), `segmented` and `slider` one of them, the slider
+ * stepping through them in order.
+ */
 export const CONTROL_KINDS = Object.freeze([
   'number',
   'select',
   'toggle',
   'text',
   'date',
+  'chips',
+  'segmented',
+  'slider',
 ]);
+/**
+ * How opening a run from the list frames the camera: its place, the district
+ * around its point, the orbit above it, its item, or not at all.
+ */
+export const WORKFLOW_FRAMES = Object.freeze([
+  'place',
+  'district',
+  'orbit',
+  'item',
+  'none',
+]);
+/** The TOOLS sections that list a workflow's row outside Workflows. */
+export const WORKFLOW_SECTIONS = Object.freeze(['imagery']);
+/** The control kinds that pick among their `options`. */
+const OPTION_KINDS = Object.freeze(['select', 'chips', 'segmented', 'slider']);
 
 const fail = (id, what) => {
   throw new TypeError(`Workflow ${id}: ${what}`);
@@ -82,16 +105,38 @@ function defineControl(id, control) {
       typeof when.value !== 'string')
   )
     fail(id, `control ${param} when needs another control's param and a value`);
-  if (kind === 'select') {
+  if (OPTION_KINDS.includes(kind)) {
     if (
       !Array.isArray(options) ||
       !options.length ||
       options.some((o) => typeof o?.value !== 'string')
     )
       fail(id, `control ${param} needs options with a value`);
+    // A slider steps between its options: one option has nowhere to go.
+    if (kind === 'slider' && options.length < 2)
+      fail(id, `control ${param} needs two or more options`);
+    const values = options.map((o) => o.value);
+    if (kind === 'chips') {
+      if (
+        initial !== undefined &&
+        (!Array.isArray(initial) || initial.some((v) => !values.includes(v)))
+      )
+        fail(id, `control ${param} default must list its options' values`);
+    } else if (kind !== 'select' && initial !== undefined) {
+      if (!values.includes(initial))
+        fail(id, `control ${param} default must be one of its options`);
+    }
   }
+  // A switch or a slider always shows one of its options, so a run takes
+  // one too: the first, when the definition names none.
+  const shownFirst =
+    (kind === 'segmented' || kind === 'slider') && initial === undefined
+      ? { default: options[0].value }
+      : {};
   return Object.freeze({
     ...control,
+    ...shownFirst,
+    ...(Array.isArray(initial) ? { default: Object.freeze([...initial]) } : {}),
     ...(options
       ? { options: Object.freeze(options.map((o) => Object.freeze({ ...o }))) }
       : {}),
@@ -102,7 +147,14 @@ function defineControl(id, control) {
  * Validate and freeze a workflow definition.
  *
  * - `workflowId`: stable, lowercase with `_`; runs and links keep it.
- * - `tool`: the catalog tool a run calls.
+ * - `tool`: the catalog tool a run calls; or
+ * - `live: {start, stop, panel}`: a run that holds something on the map
+ *   until it is removed (see src/workflows/runs.js). `start({place, params,
+ *   run, signal})` resolves `{summary?}`, or `{refused}` with the reason the
+ *   place cannot be used; `stop(run)` takes it off the map; `panel` is the
+ *   component its run shows in place of the evidence list; `mapToggle`
+ *   (optional boolean, default true) is false where Hide and Show on map
+ *   would mean nothing, and the run card then leaves that action out.
  * - `phrases`: other English names a typed or spoken line may use for it
  *   ("cameras", "satellite pass"); its title always counts.
  * - `summary`: one English sentence on what a run finds, shown with its
@@ -117,6 +169,10 @@ function defineControl(id, control) {
  * - `controls`: Setup form hints, one per argument, `{param, kind, label?,
  *   min?, max?, step?, options?, default?, when?}`. `when: {param, value}`
  *   shows the control only while that other control holds that value.
+ * - `frame`: how opening a run frames the camera, one of WORKFLOW_FRAMES
+ *   (optional).
+ * - `section`: the TOOLS section that lists its row, one of
+ *   WORKFLOW_SECTIONS; without it, the row is under Workflows.
  * - `toArgs(params, scope)`: the tool's arguments; by default the params.
  * - `collect(result, {params, scope})`: `{summary, evidence, fallbacks,
  *   steps, artifacts}` from the tool's result and the run's frozen input; by
@@ -135,11 +191,32 @@ export function defineWorkflow({
   controls = [],
   toArgs,
   collect,
+  live,
+  frame,
+  section,
 }) {
   const id = String(workflowId);
   if (!WORKFLOW_ID.test(id))
     fail(id, 'workflowId must be lowercase words joined by _');
-  if (typeof tool !== 'string' || !tool) fail(id, 'needs a tool name');
+  if (live !== undefined) {
+    if (tool !== undefined) fail(id, 'takes either a tool or live, not both');
+    if (
+      typeof live?.start !== 'function' ||
+      typeof live.stop !== 'function' ||
+      !live.panel ||
+      typeof live.panel !== 'object'
+    )
+      fail(id, 'live needs start, stop and panel');
+    if (live.mapToggle !== undefined && typeof live.mapToggle !== 'boolean')
+      fail(id, 'live.mapToggle must be true or false');
+    if (toArgs !== undefined || collect !== undefined)
+      fail(id, 'live workflows take no toArgs or collect');
+  } else if (typeof tool !== 'string' || !tool)
+    fail(id, 'needs a tool name or live');
+  if (frame !== undefined && !WORKFLOW_FRAMES.includes(frame))
+    fail(id, `frame must be one of ${WORKFLOW_FRAMES.join(', ')}`);
+  if (section !== undefined && !WORKFLOW_SECTIONS.includes(section))
+    fail(id, `section must be one of ${WORKFLOW_SECTIONS.join(', ')}`);
   if (typeof title !== 'string' || !title) fail(id, 'needs a title');
   for (const [key, value] of Object.entries({ summary, icon }))
     if (value !== undefined && (typeof value !== 'string' || !value))
@@ -175,7 +252,16 @@ export function defineWorkflow({
       fail(id, `${key} must be a function`);
   const def = Object.freeze({
     workflowId: id,
-    tool,
+    ...(live
+      ? {
+          live: Object.freeze({
+            start: live.start,
+            stop: live.stop,
+            panel: live.panel,
+            mapToggle: live.mapToggle ?? true,
+          }),
+        }
+      : { tool }),
     title,
     ...(summary ? { summary } : {}),
     ...(icon ? { icon } : {}),
@@ -195,6 +281,8 @@ export function defineWorkflow({
       moving: appliesTo?.moving !== false,
     }),
     controls: Object.freeze(frozenControls),
+    ...(frame ? { frame } : {}),
+    ...(section ? { section } : {}),
     ...(toArgs ? { toArgs } : {}),
     ...(collect ? { collect } : {}),
   });
@@ -237,13 +325,45 @@ export function scopeFits(def, scope) {
   return !(scope.moving === true && def.appliesTo.moving === false);
 }
 
-/** A workflow's params as its controls start: each control's `default`. */
+/**
+ * A workflow's params as its controls start: each control's `default` (a
+ * list as a copy the form may replace).
+ */
 export function defaultParams(def) {
   return Object.fromEntries(
     (def?.controls ?? [])
       .filter((control) => control.default !== undefined)
-      .map((control) => [control.param, control.default]),
+      .map((control) => [
+        control.param,
+        Array.isArray(control.default) ? [...control.default] : control.default,
+      ]),
   );
+}
+
+/**
+ * A control's value as a run takes it: a number clamped to its range (an
+ * emptied field gives its default), a segmented or slider choice kept only
+ * if it is one of the control's options, a chips list kept to its options in
+ * their order.
+ */
+export function cleanControlValue(control, value) {
+  if (control.kind === 'number') {
+    if (value === '' || value == null) return control.default;
+    let number = Number(value);
+    if (!Number.isFinite(number)) return control.default;
+    if (control.min !== undefined) number = Math.max(control.min, number);
+    if (control.max !== undefined) number = Math.min(control.max, number);
+    return number;
+  }
+  // A select keeps what it holds, as it always has.
+  if (!OPTION_KINDS.includes(control.kind) || control.kind === 'select')
+    return value;
+  const values = control.options.map((option) => option.value);
+  if (control.kind === 'chips') {
+    const picked = new Set(Array.isArray(value) ? value : []);
+    return values.filter((v) => picked.has(v));
+  }
+  return values.includes(value) ? value : control.default;
 }
 
 /**

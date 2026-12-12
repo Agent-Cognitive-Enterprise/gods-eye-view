@@ -33,6 +33,8 @@ import {
 } from '../ui/layerFinderFilter.js';
 import { applicationPinia } from '../ui/vueRuntime.js';
 import { useContextStore } from '../ui/stores/context.js';
+import { useRunsStore } from '../ui/stores/runs.js';
+import { IMAGERY_WORKFLOW } from '../ui/imageryHere.js';
 import { useEntityCardStore } from '../ui/stores/entityCard.js';
 import { useLayerCountsStore } from '../ui/stores/layerCounts.js';
 import { useSpaceMissionsStore } from '../ui/stores/spaceMissions.js';
@@ -131,6 +133,8 @@ import {
   getSpotlightClearEpoch,
   getSpotlightState,
   isSpotlightActive,
+  NON_TEXT_SPOTLIGHT_FIELDS,
+  normalizeSpotlightTextValues,
   refreshSpotlightFromAnalystItems,
   resolveAirlineName,
   resolveAirlinePrefixes,
@@ -1454,6 +1458,15 @@ export function createGevActionRunner({
       return true;
     }
 
+    /** The Recent Imagery run that holds the map, where it is a workflow. */
+    function liveImageryRun() {
+      return (
+        useRunsStore(applicationPinia()).runs.find(
+          (run) => run.workflowId === IMAGERY_WORKFLOW && run.liveOn,
+        ) ?? null
+      );
+    }
+
     // A request refused while Context is covered opens (and saves) nothing.
     async function showContextOverview(
       eventName,
@@ -1572,6 +1585,25 @@ export function createGevActionRunner({
               cancelled: true,
             };
         }
+      } else if (list === 'recent-imagery' && liveImageryRun()) {
+        // Recent Imagery as a workflow: its readout is its live run's.
+        if (styleManager?.getCockpitState?.()?.active)
+          return refuseInCockpit(true);
+        if (isContextRailCovered())
+          return refuse(
+            `Context is covered. Return to the main view to see ${listName}.`,
+          );
+        if (!openContext()) return refuse('There is no panel to open here.');
+        useRunsStore(applicationPinia()).reveal(liveImageryRun().runId);
+        return {
+          ok: true,
+          action: 'set_panel_open',
+          panelId: 'global-context-panel',
+          requestedPanelId: panelId,
+          list,
+          open,
+          say: `Context shows ${listName} in Runs.`,
+        };
       } else if (
         list === 'weather' ? !hasContextWeather() : !imageryInInspect.value
       ) {
@@ -5612,6 +5644,16 @@ function buildSpotlightRegionFromScope(resolvedScope, rawScope = null) {
         polygons: [[resolvedScope.ring]],
       };
     }
+    if (
+      Array.isArray(resolvedScope.bbox) &&
+      resolvedScope.bbox.length === 4 &&
+      resolvedScope.bbox.every((n) => Number.isFinite(Number(n)))
+    ) {
+      return {
+        ...(label ? { label } : {}),
+        bbox: resolvedScope.bbox.map(Number),
+      };
+    }
   }
   return null;
 }
@@ -7393,6 +7435,7 @@ async function requestStreetLevel(
       providerName,
       label,
       armed: true,
+      ...(snapshot.consentRequired === true ? { consentRequired: true } : {}),
       flew: location !== null,
       ...(location ? { location: location.label } : {}),
     };
@@ -7481,6 +7524,26 @@ async function requestStreetLevel(
         location,
         aim: 'sky',
       });
+    // The source waits for the viewer's permission
+    // (src/privacy/externalMedia.js): the request waits too, armed for the
+    // notice, and the host reads why.
+    if (after.consentRequired === true) {
+      if (!dockedReplacement)
+        layerModule.armNearest?.(point, {
+          providerIds: [provider],
+          ...(snapshot.groundClick === true
+            ? { radiusM: STREET_LEVEL_WIDE_RADIUS_M }
+            : {}),
+          waitsForConsent: true,
+        });
+      return fail(
+        'imagery',
+        street.error ||
+          after.error ||
+          `${providerName} imagery could not be opened`,
+        { location, imageryError: true, consentRequired: true },
+      );
+    }
     // The source or the viewer failed: an error, not missing coverage.
     if (street.nearestOutcome !== 'empty')
       return fail(
@@ -9990,17 +10053,43 @@ async function runAnalystQuery(
 }
 
 const SPOTLIGHT_CLASS_WORDS = Object.freeze([
+  ['business flights', 'bizjet'],
+  ['business flight', 'bizjet'],
+  ['business jets', 'bizjet'],
   ['business jet', 'bizjet'],
+  ['private jets', 'bizjet'],
+  ['private jet', 'bizjet'],
+  ['executive jets', 'bizjet'],
+  ['executive jet', 'bizjet'],
+  ['corporate jets', 'bizjet'],
+  ['corporate jet', 'bizjet'],
+  ['fighter jets', 'fastjet'],
+  ['fighter jet', 'fastjet'],
+  ['fast jets', 'fastjet'],
+  ['fast jet', 'fastjet'],
+  ['widebodies', 'widebody'],
   ['widebody', 'widebody'],
+  ['quadjets', 'quadjet'],
   ['quadjet', 'quadjet'],
+  ['helicopters', 'helicopter'],
   ['helicopter', 'helicopter'],
+  ['rotorcraft', 'helicopter'],
+  ['choppers', 'helicopter'],
+  ['chopper', 'helicopter'],
+  ['turboprops', 'turboprop'],
   ['turboprop', 'turboprop'],
   ['fastjet', 'fastjet'],
+  ['fighters', 'fastjet'],
   ['fighter', 'fastjet'],
+  ['bizjets', 'bizjet'],
   ['bizjet', 'bizjet'],
+  ['heavies', 'heavy'],
   ['heavy', 'heavy'],
+  ['gliders', 'glider'],
   ['glider', 'glider'],
+  ['drones', 'uav'],
   ['drone', 'uav'],
+  ['uavs', 'uav'],
   ['uav', 'uav'],
 ]);
 
@@ -10013,7 +10102,7 @@ function inferSpotlightLayerFromQuery(query) {
   if (/\b(?:earthquakes?|quakes?)\b/.test(lower)) return 'earthquakes';
   if (/\b(?:wildfires?|fires?)\b/.test(lower)) return 'local-firms';
   if (
-    /\b(?:flights?|planes?|aircraft|jets?|airliners?|widebod(?:y|ies)|helicopters?|bizjets?|turboprops?)\b/.test(
+    /\b(?:flights?|planes?|aircraft|jets?|airliners?|widebod(?:y|ies)|helicopters?|choppers?|rotorcraft|bizjets?|turboprops?|fighters?|drones?|uavs?)\b/.test(
       lower,
     ) ||
     resolveAirlinePrefixes(lower).length > 0
@@ -10078,13 +10167,32 @@ function spotlightClassWords(value) {
     case 'super':
       return { text: msg('Super-heavy aircraft') };
     case 'heli':
+    case 'helis':
     case 'chopper':
+    case 'choppers':
+    case 'rotorcraft':
       return { text: AIRCRAFT_CLASS_LABELS.helicopter };
     case 'fighter':
+    case 'fighters':
+    case 'fighter jet':
+    case 'fighter jets':
+    case 'fast jet':
+    case 'fast jets':
       return { text: AIRCRAFT_CLASS_LABELS.fastjet };
     case 'drone':
+    case 'drones':
+    case 'uavs':
       return { text: AIRCRAFT_CLASS_LABELS.uav };
     case 'business jet':
+    case 'business jets':
+    case 'business flight':
+    case 'business flights':
+    case 'private jet':
+    case 'private jets':
+    case 'executive jet':
+    case 'executive jets':
+    case 'corporate jet':
+    case 'corporate jets':
       return { text: AIRCRAFT_CLASS_LABELS.bizjet };
     default:
       return null;
@@ -10593,6 +10701,16 @@ function runSpotlightEntities(dataManager, args = {}) {
     : [];
   let operator = spotlightText(args.operator, 80);
   const explicitPrefix = spotlightText(args.callsignPrefix, 16).toUpperCase();
+  const explicitPrefixesArg = Array.isArray(args.callsignPrefixes)
+    ? [
+        ...new Set(
+          args.callsignPrefixes
+            .filter((p) => typeof p === 'string')
+            .map((p) => p.trim().toUpperCase())
+            .filter((p) => /^[A-Z0-9]{2,8}$/.test(p)),
+        ),
+      ].slice(0, 16)
+    : [];
   let aircraftClass = spotlightText(args.aircraftClass, 40);
   const vesselCategory = spotlightText(args.vesselCategory, 32);
   const flag = spotlightText(args.flag, 48);
@@ -10634,15 +10752,10 @@ function runSpotlightEntities(dataManager, args = {}) {
         'Region requires bbox, polygons, or center+radiusKm; call resolve_area first for a named place.',
     };
   }
-  const filters = (Array.isArray(args.filters) ? args.filters : [])
-    .filter(
-      (f) =>
-        f &&
-        typeof f === 'object' &&
-        typeof f.field === 'string' &&
-        SPOTLIGHT_FILTER_OPS.has(f.op),
-    )
-    .slice(0, 8);
+  const rawFilters = (Array.isArray(args.filters) ? args.filters : []).slice(
+    0,
+    8,
+  );
 
   const queryPrefixes = query ? resolveAirlinePrefixes(query) : [];
   const operatorPrefixes = operator ? resolveAirlinePrefixes(operator) : [];
@@ -10656,6 +10769,7 @@ function runSpotlightEntities(dataManager, args = {}) {
   const callsignPrefixes = [
     ...new Set([
       ...(explicitPrefix ? [explicitPrefix] : []),
+      ...explicitPrefixesArg,
       ...operatorPrefixes,
       ...queryPrefixes,
     ]),
@@ -10670,7 +10784,10 @@ function runSpotlightEntities(dataManager, args = {}) {
         ? 'earthquakes'
         : minFrpMw !== null || maxFrpMw !== null
           ? 'local-firms'
-          : operator || explicitPrefix || aircraftClass
+          : operator ||
+              explicitPrefix ||
+              explicitPrefixesArg.length > 0 ||
+              aircraftClass
             ? 'flights'
             : flag
               ? 'ais-live-vessels'
@@ -10682,6 +10799,47 @@ function runSpotlightEntities(dataManager, args = {}) {
       : inferredLayer
         ? [inferredLayer]
         : [];
+  const filters = [];
+  for (const f of rawFilters) {
+    if (
+      !f ||
+      typeof f !== 'object' ||
+      typeof f.field !== 'string' ||
+      !SPOTLIGHT_FILTER_OPS.has(f.op)
+    ) {
+      continue;
+    }
+    if (Array.isArray(f.value)) {
+      const normalized = normalizeSpotlightTextValues(f.value);
+      const nonTextOnTargetLayer =
+        NON_TEXT_SPOTLIGHT_FIELDS.has(f.field) ||
+        resolvedLayers.some((layerId) => {
+          const schema = ANALYST_LAYERS[layerId];
+          return Boolean(
+            schema &&
+            (schema.numeric.includes(f.field) ||
+              schema.flags.includes(f.field) ||
+              schema.time.includes(f.field)),
+          );
+        });
+      if (
+        !normalized ||
+        nonTextOnTargetLayer ||
+        !['eq', 'neq', 'contains'].includes(f.op)
+      ) {
+        return {
+          ok: false,
+          action: 'spotlight_entities',
+          error: nonTextOnTargetLayer
+            ? `Filter on ${f.field} does not accept array string values.`
+            : `Filter on ${f.field} requires 1-16 non-empty string values for ${f.op}.`,
+        };
+      }
+      filters.push({ field: f.field, op: f.op, value: normalized });
+    } else {
+      filters.push(f);
+    }
+  }
   const layerKey = resolvedLayers.length === 1 ? resolvedLayers[0] : null;
   const mode =
     (requestedMode === 'isolate' || requestedMode === 'exclude') &&
@@ -10762,7 +10920,7 @@ function runSpotlightEntities(dataManager, args = {}) {
     ) || null;
   const matchField = operator
     ? 'operator'
-    : explicitPrefix
+    : explicitPrefix || explicitPrefixesArg.length > 0
       ? 'callsign'
       : aircraftClass
         ? 'aircraftClass'
@@ -10783,19 +10941,23 @@ function runSpotlightEntities(dataManager, args = {}) {
     ? operator
     : explicitPrefix
       ? explicitPrefix
-      : aircraftClass
-        ? aircraftClass
-        : vesselCategory
-          ? vesselCategory
-          : flag
-            ? flag
-            : magnitudeTag
-              ? magnitudeTag
-              : frpTag
-                ? frpTag
-                : filters[0]?.value != null
-                  ? String(filters[0].value)
-                  : query || null;
+      : explicitPrefixesArg.length > 0
+        ? explicitPrefixesArg.join(', ')
+        : aircraftClass
+          ? aircraftClass
+          : vesselCategory
+            ? vesselCategory
+            : flag
+              ? flag
+              : magnitudeTag
+                ? magnitudeTag
+                : frpTag
+                  ? frpTag
+                  : Array.isArray(filters[0]?.value)
+                    ? filters[0].value.join(', ')
+                    : filters[0]?.value != null
+                      ? String(filters[0].value)
+                      : query || null;
 
   const explicitLabel = spotlightText(args.label, 80);
   const label = buildUnifiedSpotlightLabel({

@@ -87,14 +87,36 @@ test('a caller can ask for fewer capabilities, never more', () => {
     'rayCast',
   ]);
   assert.deepEqual(cesiumCapabilities({}, new Set(['sampleHeight'])), []);
-  // The zoom-out guard needs the scene's own controller and frame events.
+  // The zoom-out guard needs the scene's own controller and preRender;
+  // northLock also requires postUpdate.
   assert.ok(
     cesiumCapabilities({
       screenSpaceCameraController: {},
       preRender: {},
     }).includes('keepEarthFramed'),
   );
+  assert.ok(
+    !cesiumCapabilities({
+      screenSpaceCameraController: {},
+      preRender: {},
+    }).includes('northLock'),
+  );
+  assert.ok(
+    cesiumCapabilities({
+      screenSpaceCameraController: {},
+      preRender: {},
+      postUpdate: {},
+    }).includes('northLock'),
+  );
   assert.ok(!cesiumCapabilities({ preRender: {} }).includes('keepEarthFramed'));
+  assert.ok(!cesiumCapabilities({ preRender: {} }).includes('northLock'));
+  // The anchored wheel zoom needs only the controller.
+  assert.ok(
+    cesiumCapabilities({ screenSpaceCameraController: {} }).includes(
+      'zoomAnchor',
+    ),
+  );
+  assert.ok(!cesiumCapabilities({ preRender: {} }).includes('zoomAnchor'));
 });
 
 test('a listener list keeps the listener rules', () => {

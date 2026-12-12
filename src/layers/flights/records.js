@@ -14,18 +14,18 @@ import {
   aircraftModelSpec,
   fleetModelSet,
 } from '../../data/fleetModels.js';
-import { approxDistanceKm } from '../../data/approxDistance.js';
 import {
   feedJudgement,
   judgeFix,
   quadrantSuspects,
 } from '../../data/positionPlausibility.js';
 import {
-  GROUND_FLOOR_CLAMP_RADIUS_KM,
   GROUND_FLOOR_WARM_MAX_ALT_M,
   LANDED_MISSING_POLL_LIMIT,
   MISSING_POLL_LIMIT,
   TRACKED_RETENTION_MS,
+  floorNearEye,
+  isSimulated,
 } from './recordPolicy.js';
 
 /** Source-independent aircraft metadata and bounded missing-poll retention. */
@@ -94,11 +94,22 @@ export class FlightRecords {
     return prevFixMs;
   }
 
+  /**
+   * Take one observation into its record. Its fix is judged for a position
+   * jump (`judgeFix`, or the feed's own word, `feedJudgement`) unless the
+   * layer follows the world clock or the contact is simulated
+   * (`isSimulated`): then it is taken as reported, with no quadrant doubt.
+   * @param {object} observation - The contact's normalized observation.
+   * @param {object} view - The viewer's subpoint, the tracked id, the floor
+   *   cells kept warm, `followsClock` and `ownFloor`.
+   * @returns {{icao24: string, prevMeta: object|undefined, meta: object, groundFlipped: boolean, fixEpochMs: number}}
+   */
   receive(
     observation,
     {
       viewerLatDeg,
       viewerLonDeg,
+      viewerHeightKm = 0,
       trackedId,
       floorWarmPoints,
       followsClock = false,
@@ -144,11 +155,14 @@ export class FlightRecords {
     // itself in doubt (a quadrant flag, or a feed's estimate) takes it.
     // Following the clock, the fix is taken as reported and no quadrant flag
     // applies: the record's own track places the contact, and the clock moves
-    // both ways. A feed that judges positions itself by the same rule is taken
+    // both ways. So is a simulated contact's fix (`isSimulated`): its fixes
+    // are generated, not received, and it may fly faster than any aircraft.
+    // A feed that judges positions itself by the same rule is taken
     // at its word (`feedHeld`, `feedJumped`; feedJudgement): its held fix is
     // this hold's candidate, and a jump it confirmed is accepted at once.
     const fix = { lat: reportedLat, lon: reportedLon, ms: reportedFixMs };
-    const judged = followsClock
+    const asReported = followsClock || isSimulated(observation);
+    const judged = asReported
       ? { accepted: fix, candidate: null, jumped: false }
       : (feedJudgement(fix, {
           held: observation.feedHeld,
@@ -306,10 +320,12 @@ export class FlightRecords {
       // Grounded contacts near the viewer feed the floor warm/sampler
       // (the only ones whose exact height is visible; far contacts are
       // subpixel and always-on-top anyway).
+      // A parked contact's cell is read once and stays warm, so it is warmed
+      // from any height, ready when the camera comes down to it; the
+      // selected one wherever it is.
       if (
-        viewerLatDeg != null &&
-        approxDistanceKm(viewerLatDeg, viewerLonDeg, lat, lon) <=
-          GROUND_FLOOR_CLAMP_RADIUS_KM
+        icao24 === trackedId ||
+        floorNearEye(viewerLatDeg, viewerLonDeg, 0, lat, lon)
       ) {
         floorWarmPoints.push({ lat, lon });
       }
@@ -383,8 +399,8 @@ export class FlightRecords {
     // elevated field, and rollout traffic still reported airborne renders from it.
     // Clamping every global contact would need unbounded terrain resolution; instead the
     // clamp covers the TRACKED contact (always) plus every low contact
-    // within GROUND_FLOOR_CLAMP_RADIUS_KM of the viewer — the only ones
-    // whose burial is visible. Cells warm in one batch after the loop.
+    // within GROUND_FLOOR_CLAMP_RADIUS_KM of the camera, its height counted
+    // (floorNearEye) — the only ones whose burial is visible. Cells warm in one batch after the loop.
     // Airborne only (grounded planes keep the surface-cache path above).
     // The ground under the contact in its render height's reference, where
     // the warm cache knows it: the surface it stands on, or the floor under a
@@ -394,9 +410,7 @@ export class FlightRecords {
       !onGround &&
       renderAltitudeM < GROUND_FLOOR_WARM_MAX_ALT_M &&
       (icao24 === trackedId ||
-        (viewerLatDeg != null &&
-          approxDistanceKm(viewerLatDeg, viewerLonDeg, lat, lon) <=
-            GROUND_FLOOR_CLAMP_RADIUS_KM))
+        floorNearEye(viewerLatDeg, viewerLonDeg, viewerHeightKm, lat, lon))
     ) {
       groundM = cachedGroundFloor(lat, lon);
       // A record with its own fixes around the time is placed on them, and
@@ -563,7 +577,7 @@ export class FlightRecords {
       // The position is in doubt: a jump held back, or fewer low neighbours
       // than busy traffic a quadrant away. Drawn faded; its card says so.
       positionUnconfirmed:
-        positionHeld || (!followsClock && this.quadrantSuspects.has(icao24)),
+        positionHeld || (!asReported && this.quadrantSuspects.has(icao24)),
       // The fix held back, {lat, lon, ms, heldSinceMs}, until one decides.
       positionCandidate: judged.candidate,
       // This fix confirmed a held jump: the tracked trail lifts the pen here.

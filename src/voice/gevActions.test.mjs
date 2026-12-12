@@ -1,6 +1,7 @@
 import { createReferentRegistry } from './referents.js';
 import { createStandalonePlaceSearch } from '../standalone/placeSearch.js';
 import { test } from 'node:test';
+import { useRunsStore } from '../ui/stores/runs.js';
 import assert from 'node:assert/strict';
 import * as Cesium from 'cesium';
 import { fromDegrees } from '../geo/index.js';
@@ -7160,6 +7161,7 @@ function createStreetLevelHarness({
   placeSearch,
   duringMapSwitch = null,
   duringEnable = null,
+  consentRequired = false,
 } = {}) {
   const order = [];
   const lookups = [];
@@ -7216,6 +7218,7 @@ function createStreetLevelHarness({
                 ? `${names[id]} needs its key`
                 : null,
             groundClick: id === 'google',
+            consentRequired: consentRequired && id === 'google',
             billed: id === 'google',
             available: id !== 'google' || stack === 'photoreal',
           }
@@ -7231,6 +7234,7 @@ function createStreetLevelHarness({
           on: params[id] === true,
           configured: !keyRequired,
           keyRequired,
+          consentRequired: consentRequired && id === 'google',
           groundClick: id === 'google',
           filters: id === 'google' ? [] : ['pano', 'since'],
           hint: keyRequired ? `${id} needs its key` : '',
@@ -7922,6 +7926,44 @@ test('show_street_level retires its lookup when the turn is superseded, and says
     order.includes('open:signal:true'),
     'the lookup gets the turn signal',
   );
+});
+
+test('show_street_level tells the host that Google waits for permission and keeps the request for the notice', async () => {
+  const message = 'Google Street View loads only after you allow Google';
+  const options = {
+    enabled: true,
+    activeStack: 'photoreal',
+    consentRequired: true,
+    imageryError: message,
+  };
+  const args = {
+    latitude: 38.5799,
+    longitude: -121.4937,
+    provider: 'google',
+    fly: false,
+  };
+  const harness = createStreetLevelHarness(options);
+  const result = await harness.runner('show_street_level', args);
+  assert.deepEqual(
+    [result.ok, result.stage, result.imageryError, result.consentRequired],
+    [false, 'imagery', true, true],
+  );
+  assert.equal(result.error, message);
+  assert.equal(
+    harness.order.at(-1),
+    'arm:google:250:38.5799,-121.4937',
+    'the refused request waits, armed at its point, for the notice',
+  );
+  assert.match(result.say, /waits for your permission: press Load/);
+
+  // A link's billing arm says that the source waits too.
+  const link = createStreetLevelHarness(options);
+  const armed = await link.runner('show_street_level', {
+    ...args,
+    autoOpen: false,
+  });
+  assert.equal(armed.armed, true);
+  assert.equal(armed.consentRequired, true);
 });
 
 test('show_street_level with autoOpen:false arms a billed source and leaves the load to a click; a free source still opens', async () => {
@@ -8905,6 +8947,51 @@ test('set_panel_open for the Weather and Recent Imagery panels shows Inspect whi
     }
   }
   resetContextLists();
+});
+
+test('set_panel_open for Recent Imagery shows its live run in Runs', async (t) => {
+  const store = useRunsStore(applicationPinia());
+  const live = {
+    runId: 'run-ri',
+    workflowId: 'recent_imagery',
+    live: true,
+    liveOn: true,
+    status: 'succeeded',
+  };
+  store.connect({
+    runs: { list: () => [live], subscribe: () => () => {}, get: () => live },
+    registry: { list: () => [], subscribe: () => () => {} },
+  });
+  const { calls, runner } = listPanelRig();
+  imageryInInspect.value = true;
+  t.after(() => {
+    store.connect(null);
+    store.leave();
+    imageryInInspect.value = false;
+    runner.dispose();
+    resetContextLists();
+  });
+  store.leave();
+  const views = [];
+  const dispatch = globalThis.dispatchEvent;
+  globalThis.dispatchEvent = (event) => views.push(event.type);
+  try {
+    const opened = await runner('set_panel_open', {
+      panelId: 'recent-imagery-panel',
+      open: true,
+    });
+    assert.equal(opened.ok, true);
+    assert.match(opened.say, /in Runs/);
+    assert.equal(store.shown, true);
+    assert.equal(store.selectedRunId, 'run-ri');
+    assert.deepEqual(views, [], 'Inspect is not asked for');
+    assert.deepEqual(calls, [
+      ['global-context-panel', false, { explicit: true }],
+      ['reveal', 'global-context-panel'],
+    ]);
+  } finally {
+    globalThis.dispatchEvent = dispatch;
+  }
 });
 
 test('at globe view Cyclone advisories alone open no Weather and the reply says to zoom in', async (t) => {
@@ -12682,6 +12769,68 @@ test('the Spotlight chip translates generated labels at render time and preserve
   });
   assert.equal(badRegion.ok, false);
   assert.match(badRegion.error, /resolve_area/);
+
+  // Multi-value OR satellite filters (Vantor, Planet) and military typeCode arrays
+  // execute cleanly without ReferenceError, while numeric array filters fail closed.
+  const vantor = await runner('spotlight_entities', {
+    mode: 'spotlight',
+    layers: ['satellites'],
+    filters: [
+      {
+        field: 'name',
+        op: 'contains',
+        value: ['WORLDVIEW', 'LEGION', 'GEOEYE'],
+      },
+    ],
+    label: 'Vantor imaging satellites',
+  });
+  assert.equal(vantor.ok, true);
+  assert.equal(getSpotlightState().active, true);
+  assert.equal(
+    isSpotlightMatch('satellites', 's1', {
+      id: 's1',
+      name: 'WORLDVIEW LEGION 1',
+    }),
+    true,
+  );
+  assert.equal(
+    isSpotlightMatch('satellites', 's2', { id: 's2', name: 'GEOEYE-1' }),
+    true,
+  );
+  assert.equal(
+    isSpotlightMatch('satellites', 's3', { id: 's3', name: 'STARLINK-1234' }),
+    false,
+  );
+
+  const planet = await runner('spotlight_entities', {
+    mode: 'spotlight',
+    layers: ['satellites'],
+    filters: [
+      {
+        field: 'name',
+        op: 'contains',
+        value: ['FLOCK', 'DOVE', 'SKYSAT', 'PELICAN', 'TANAGER', 'PLANET'],
+      },
+    ],
+    label: 'Planet imaging satellites',
+  });
+  assert.equal(planet.ok, true);
+  assert.equal(
+    isSpotlightMatch('satellites', 'p1', { id: 'p1', name: 'SKYSAT-C12' }),
+    true,
+  );
+  assert.equal(
+    isSpotlightMatch('satellites', 'p2', { id: 'p2', name: 'FLOCK 4Y-10' }),
+    true,
+  );
+
+  const badNumericArray = await runner('spotlight_entities', {
+    mode: 'spotlight',
+    layers: ['earthquakes'],
+    filters: [{ field: 'magnitude', op: 'neq', value: ['5'] }],
+  });
+  assert.equal(badNumericArray.ok, false);
+  assert.match(badNumericArray.error, /does not accept array string values/);
 
   // Scoped (non-anywhere) analyst_query spotlights compile a live spatial
   // region into spec.region (so every matching contact highlights without

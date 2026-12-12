@@ -79,6 +79,7 @@ export function createApplicationCatalog({
   vesselOptions,
   newsOptions,
   perimeterOptions,
+  layerPresentation = null,
   resolveAsset,
   nepalBoundaryResolver,
   streetLevelProviders,
@@ -140,6 +141,7 @@ export function createApplicationCatalog({
     const installations = createApplicationInstallations({
       surface,
       source: sources.installations,
+      presentation: layerPresentation?.installations ?? null,
     });
     const satellites = createApplicationSatellites({
       source: sources.satellites,
@@ -167,7 +169,10 @@ export function createApplicationCatalog({
           displayParams: () => flights.getParams(),
           ...(resolveAsset ? { resolveAsset } : {}),
         }),
-        createApplicationEarthquakes({ source: sources.earthquakes }),
+        createApplicationEarthquakes({
+          source: sources.earthquakes,
+          ...(layerPresentation?.earthquakes || {}),
+        }),
         createApplicationAirQuality({
           source: sources['air-quality'],
           // Optional: a host's model field (src/layers/airQuality/field.js).
@@ -219,7 +224,11 @@ export function createApplicationCatalog({
           source: sources['wildlife-sightings'],
           groundFloor: surface.groundFloor,
         }),
-        createApplicationAlpr({ surface, source: sources.alpr }),
+        createApplicationAlpr({
+          surface,
+          source: sources.alpr,
+          presentation: layerPresentation?.alpr ?? null,
+        }),
         createApplicationStreetLevel({
           surface,
           sources: { mapillary: sources.mapillary },
@@ -232,7 +241,11 @@ export function createApplicationCatalog({
           groundFloor: surface.groundFloor,
         }),
         createApplicationTraffic({ source: sources.traffic, surface }),
-        createApplicationCctv({ surface, source: sources.cctv }),
+        createApplicationCctv({
+          surface,
+          source: sources.cctv,
+          presentation: layerPresentation?.cctv ?? null,
+        }),
         createApplicationRadio({ surface, source: sources.radio }),
         createApplicationTransit({
           surface,
@@ -274,8 +287,11 @@ export function createApplicationCatalog({
           feed: sources.cyclones,
         }),
         ...createOsmOverlayLayers(),
-        ...createInfrastructureLayers(localGeoJsonServices),
-        createApplicationCables({ source: sources.cables }),
+        ...createInfrastructureLayers(
+          localGeoJsonServices,
+          layerPresentation?.infrastructure,
+        ),
+        createApplicationCables({ source: sources.cables, surface }),
         createApplicationRail({
           surface,
           source: sources.rail,

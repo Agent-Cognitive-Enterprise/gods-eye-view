@@ -358,7 +358,11 @@
     "in {time}",
     "km²",
     "{n} ha",
-    "{n} km²"
+    "{n} km²",
+    "Navigation",
+    "Navigation · GPS, GLONASS, Galileo, BeiDou",
+    "VIDEO",
+    "Polygon"
   ],
   "es": [
     "1 min/s",
@@ -917,7 +921,11 @@
     "Points",
     "{n} ha",
     "{n} km²",
-    "Rectangle"
+    "Rectangle",
+    "Navigation",
+    "Navigation · GPS, GLONASS, Galileo, BeiDou",
+    "Point {n}",
+    "Point"
   ],
   "it": [
     "1 min/s",
@@ -1205,7 +1213,12 @@
     "ha",
     "km²",
     "{n} ha",
-    "{n} km²"
+    "{n} km²",
+    "Area {n}",
+    "VIDEO",
+    "{count} video",
+    "Zoom",
+    "{count} files ({features})"
   ],
   "ja": [
     "1090 MHz",
@@ -1555,7 +1568,8 @@
     "ha",
     "km²",
     "{n} ha",
-    "{n} km²"
+    "{n} km²",
+    "Zoom"
   ],
   "ru": [
     "1900–1945",
@@ -1851,7 +1865,10 @@
     "ha",
     "km²",
     "{n} ha",
-    "{n} km²"
+    "{n} km²",
+    "VIDEO",
+    "{count} video",
+    "Polygon"
   ],
   "uk": [
     "1900–1945",

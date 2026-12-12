@@ -10,6 +10,7 @@ import {
   drawnScope,
   imageryPlace,
   installWorkflows,
+  runFrame,
   runScopes,
   viewOf,
 } from './workflows.js';
@@ -111,6 +112,42 @@ test('a pass path across the antimeridian is drawn whole, its longitudes wrapped
   );
 });
 
+test('a pass’s band is drawn as amber areas under its path, and goes with it', async () => {
+  const board = fakeBoard();
+  const ring = [
+    { lat: 0, lon: 1 },
+    { lat: 1, lon: 1 },
+    { lat: 1, lon: 2 },
+    { lat: 0, lon: 2 },
+    { lat: 0, lon: 1 },
+  ];
+  const remove = annotationOverlay(board)({
+    kind: 'track',
+    label: 'ICEYE-X2',
+    positions: [
+      { lat: -1, lon: 0 },
+      { lat: 2, lon: 0 },
+    ],
+    band: [ring, ring.slice(0, 2)],
+  });
+  await settle();
+  const { specs } = board.calls[0];
+  assert.deepEqual(
+    specs.map((spec) => [spec.type, spec.color]),
+    [
+      ['area', 'amber'],
+      ['route', 'amber'],
+    ],
+    'one band (a two-point ring is no area), then the path over it',
+  );
+  assert.deepEqual(specs[0].ring[1], [1, 1], 'lon, lat');
+  assert.equal(specs[0].label, '');
+  assert.equal(specs[0].measure, false, 'no size on a band');
+  remove();
+  await settle();
+  assert.equal(board.marks.size, 0, 'band and path removed together');
+});
+
 test("a pin the board matched to someone else's mark is not removed with the run", async () => {
   const board = fakeBoard({ duplicateOf: 'users-pin' });
   const remove = annotationOverlay(board)({
@@ -163,8 +200,17 @@ test('the newest shown hand-drawn shape is the drawn scope, by its name or its k
       { lat: 0, lon: 0 },
       { lat: 1, lon: 1 },
     ],
+    outline: {
+      type: 'LineString',
+      coordinates: [
+        [0, 0],
+        [1, 1],
+      ],
+    },
     name: 'Fence',
     drawn: true,
+    markId: 'l1',
+    areaId: 'drawn:l1',
   });
   const scope = drawnScope([
     area({ name: 'Depot' }),
@@ -295,8 +341,11 @@ test('a dropped pin is the drawn place, as a point, and the newest drawing wins'
       kind: 'aoi',
       geometry: 'point',
       positions: [{ lat: 50, lon: 30 }],
+      outline: { type: 'Point', coordinates: [30, 50] },
       name: 'Spot',
       drawn: true,
+      markId: 'p',
+      areaId: 'drawn:p',
     },
   });
   assert.equal(drawnScope([area(), pin]).geometry, 'point');
@@ -462,12 +511,35 @@ test('Recent Imagery looks at a drawn shape’s box, the view, or the point a ru
   assert.equal(imageryPlace(null), null);
 });
 
+test('Recent Imagery looks at a selected site’s whole outline, not a box at its centre', () => {
+  const bounds = { west: -120.6, south: 39.7, east: -120.1, north: 40.1 };
+  assert.deepEqual(
+    imageryPlace({
+      kind: 'entity',
+      layer: 'wildfires',
+      id: 'park',
+      position: { lat: 39.9, lon: -120.35 },
+      bounds,
+    }),
+    { bounds },
+  );
+  // An outline with a missing edge is no box: the point stays.
+  assert.deepEqual(
+    imageryPlace({
+      kind: 'entity',
+      position: { lat: 3, lon: 4 },
+      bounds: { west: 1, south: 2, east: 5 },
+    }),
+    { lat: 3, lon: 4 },
+  );
+});
+
 test('Image on a past pass shows that satellite’s day over the run’s own place', async (t) => {
   const pinia = createPinia();
   const shown = [];
   const passes = defineTool({
     name: 'satellite_passes',
-    title: 'Satellite passes',
+    title: 'Imaging passes',
     description: 'Passes.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: true },
     run: async () => ({
@@ -537,4 +609,67 @@ test('Image on a past pass shows that satellite’s day over the run’s own pla
     'an item without a picture asks nothing',
   );
   assert.equal(shown.length, 1);
+});
+
+test('a run opened from the list frames its place by its workflow: the area, the district, the orbit', () => {
+  const box = {
+    kind: 'scene',
+    bounds: { west: 4, south: 51, east: 5, north: 52 },
+  };
+  const record = (scope, params = {}) => ({ resolvedInput: { scope, params } });
+  const place = runFrame('place', record(box));
+  assert.equal(place.lat, 51.5);
+  assert.equal(place.lon, 4.5);
+  // About 111 km tall: the camera stands back enough to see all of it.
+  assert.ok(
+    place.rangeM > 150_000 && place.rangeM < 400_000,
+    String(place.rangeM),
+  );
+  const point = {
+    kind: 'entity',
+    layer: 'cctv',
+    id: 'c1',
+    position: { lat: 30.27, lon: -97.74 },
+  };
+  const district = runFrame('district', record(point, { radiusKm: 2 }));
+  assert.deepEqual([district.lat, district.lon], [30.27, -97.74]);
+  assert.equal(district.rangeM, 6000);
+  const orbit = runFrame('orbit', record(box));
+  assert.ok(orbit.rangeM >= 3_000_000, String(orbit.rangeM));
+  assert.equal(runFrame('none', record(box)), null);
+  assert.equal(runFrame(undefined, record(box)), null);
+  // Over ±180°: the centre is in the middle of the narrow box.
+  const across = runFrame(
+    'place',
+    record({
+      kind: 'scene',
+      bounds: { west: 179, south: 0, east: -179, north: 1 },
+    }),
+  );
+  assert.equal(Math.abs(across.lon), 180);
+});
+
+test('a drawn shape renamed on the board renames its runs’ place', async (t) => {
+  const listeners = new Set();
+  let marks = [area({ name: 'Depot' })];
+  const annotations = {
+    list: () => marks,
+    onChange: (fn) => {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+  };
+  const { workflows } = installed(t, { annotations });
+  const scope = workflows
+    .scopes()
+    .find((option) => option.key === 'drawn').scope;
+  const run = workflows.runs.start({
+    workflowId: 'live_cameras',
+    params: {},
+    scope,
+  });
+  assert.equal(workflows.runs.get(run.runId).placeName, 'Depot');
+  marks = [area({ name: 'Harbour' })];
+  for (const fn of listeners) fn();
+  assert.equal(workflows.runs.get(run.runId).placeName, 'Harbour');
 });

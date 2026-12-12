@@ -161,6 +161,8 @@ a stack switch that changes this redraws them once. Nothing in the app turns on
 depth testing against terrain, so the per-frame re-check was dropped; lines with
 their own `clampTo` (unreferenced GeoJSON styling) stay draped as before.
 
+2026-12-12, upstream #2224 ("cables lie on the sea, drawn over the surface"): upstream stopped draping cable lines itself. They are drawn over the surface (`clampTo: 'overlay'`) in one batched primitive per set, placed every 50 km instead of 10 km, so the fork's undraping (`cableLinesDrape`, `surface.js`) and its geoid wait were dropped in the merge. Only the 2.5 px width stays a fork change (`src/fork/cableStyle.js`).
+
 World and regional views looked the same as before. Close, tilted views can differ:
 an unclamped line is not hidden behind a headland or ridge, and it now draws above
 other ground-clamped overlays (ghost maps, perimeters, airspace) instead of being

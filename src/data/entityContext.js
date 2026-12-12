@@ -29,6 +29,7 @@ import {
 } from './vesselCategoryLabels.js';
 import { vesselCategory } from './vesselTypes.js';
 import { vesselFacts, vesselSizeFact, vesselTypeFact } from './vesselFacts.js';
+import { firePassesFilter } from './firmsIntensity.js';
 import { fireDetectionKey } from './firmsLabels.js';
 import {
   UNNAMED_PLACE_NAMES,
@@ -273,6 +274,8 @@ const HIDDEN_FACTS = new Set([
   'parts',
   // Controls whether a sighting's or an aircraft's position can be shared.
   'positionUnconfirmed',
+  // Picks the card's turning model (`modelSubject`).
+  'ownModel',
   'roads',
   'link',
   'vesselId',
@@ -1763,7 +1766,8 @@ function cardOutline(dataManager, layerId, record) {
 /**
  * What picks the fleet model an item is drawn with (`fleet` names the
  * table: aircraft, vessel or transit), from its layer's record; null for
- * an item drawn without one.
+ * an item drawn without one. An aircraft drawn with a model of its own
+ * carries that model's key (`model`, the record's `ownModel`).
  * @param {string} layerId
  * @param {string} kind
  * @param {object|null} record
@@ -1781,6 +1785,7 @@ function modelSubject(layerId, kind, record) {
       category: record.category ?? null,
       callsign: text(record.callsign) || null,
       transmitter: record.transmitter === true,
+      ...(text(record.ownModel) && { model: text(record.ownModel) }),
     };
   if (kind === 'vessel')
     return {
@@ -1790,6 +1795,10 @@ function modelSubject(layerId, kind, record) {
       mmsi: text(record.mmsi) || null,
       destination: text(record.destination) || null,
       virtual: record.virtual === true,
+      ...(record.sarAircraft === true && { sarAircraft: true }),
+      ...(finite(record.altitudeM) !== null &&
+        record.altitudeM >= 0 &&
+        record.altitudeM < 4095 && { altitudeM: record.altitudeM }),
       length: finite(record.length),
       beam: finite(record.beam),
       name: text(record.name) || null,
@@ -1973,6 +1982,8 @@ export function describeEntity(
     // What picks the fleet model the globe draws it with, for any item
     // drawn as one (aircraft, vessels, transit and rail); null otherwise.
     modelSubject: modelSubject(layerId, kind.kind, record),
+    // A simulated contact: the card says so where it is always seen.
+    simulated: record?.trackSource === 'simulated',
     ...cardPhoto(dataManager, layerId, record),
     // A reading on its layer's banded scale, which leads the card in place
     // of the headline figures.
@@ -2368,6 +2379,8 @@ export function nearbyByKind(
   return groups;
 }
 
+const HIGH_CONFIDENCE_ONLY = Object.freeze({ confidence: 'high' });
+
 /**
  * One enabled layer's loaded items within a radius, nearest first.
  * A layer without a record list has no group, and an empty list counts as 0.
@@ -2386,6 +2399,7 @@ export function nearbyByKind(
  * @param {(name: string, id: string) => string} [options.shownLayerName] A display alias to match.
  * @param {boolean} [options.throwOnReadError] Let a caller with a retry policy handle a reader error.
  * @param {() => void} [options.onSnapshotFallback] Use ordinary records and report an optional reader failure.
+ * @param {number} [options.minFrpExclusive] FIRMS only: count points whose raw FRP is above this and whose raw confidence is high.
  * @returns {?{layerId: string, layerName: string, icon: string, count: number, items: Array<object>}}
  */
 export function nearbyForLayer(
@@ -2405,6 +2419,7 @@ export function nearbyForLayer(
     shownLayerName,
     throwOnReadError = false,
     onSnapshotFallback,
+    minFrpExclusive,
   } = {},
 ) {
   if (
@@ -2435,6 +2450,15 @@ export function nearbyForLayer(
     const classified = breakdown && BREAKDOWN_KINDS.has(kind.kind) ? [] : null;
     let count = 0;
     for (const point of points) {
+      // FIRMS can keep a selected detection visible outside the active filter.
+      // Use the raw point's confidence before formatting it for a Context row.
+      if (
+        minFrpExclusive !== undefined &&
+        (!Number.isFinite(point.frp) ||
+          point.frp <= minFrpExclusive ||
+          !firePassesFilter(point, HIGH_CONFIDENCE_ONLY))
+      )
+        continue;
       if (!reach && source && Math.abs(point.lat - here.lat) > latitudeSpan)
         continue;
       if (!source && matchRecord && !recordMatches(point, needle, '', layerId))
@@ -2687,6 +2711,8 @@ function recordBreakdown(kind, records) {
               mmsi: record.mmsi,
               destination: record.destination,
               virtual: record.virtual,
+              sarAircraft: record.sarAircraft,
+              altitudeM: record.altitudeM,
             })
           ],
         // Every category its own row, as its chip: a folded tail would join
@@ -2787,7 +2813,9 @@ export function recordMatches(record, needle, layerLabel = '', layerId) {
 
 /**
  * Items in enabled layers whose name or id starts with the typed text, best
- * first. A whole-word match beats a match inside a word.
+ * first. A whole-word match beats a match inside a word. Simulated items are
+ * found too (`SIMULATED_LAYERS`): finding one by name opens its card, which
+ * says it is simulated.
  * @param {object} dataManager
  * @param {string} query
  * @param {object} [options]
@@ -2814,7 +2842,10 @@ export function searchEntities(
   }
   const found = [];
   for (const layer of enabledLayers(dataManager)) {
-    for (const record of layerRecords(dataManager, layer.id)) {
+    const records = layerRecords(dataManager, layer.id, ALL_RECORDS, {
+      includeSimulated: SIMULATED_LAYERS.has(layer.id),
+    });
+    for (const record of records) {
       let score = 0;
       for (const field of fields)
         score = Math.max(score, scoreValue(record[field]));
@@ -3078,6 +3109,7 @@ export function viewSummaryForLayer(
     const nearbyBest = [];
     const overheadBest = [];
     const overheadKeys = new Set();
+    let overheadNearbyCount = 0;
     let nearbyCount = 0;
     const nearbyPopulation = dual && inspector.collectPopulation ? [] : null;
     const population = inspector?.collectPopulation ? [] : null;
@@ -3147,6 +3179,8 @@ export function viewSummaryForLayer(
               overhead.previous.has(key),
             )
           ) {
+            if (dual && !overheadKeys.has(key) && km <= inspector.radius)
+              overheadNearbyCount++;
             overheadKeys.add(key);
             // The folded card counts these too: its bar covers them.
             classified?.push(record);
@@ -3344,6 +3378,8 @@ export function viewSummaryForLayer(
     const overheadGroup = inspector?.overhead
       ? {
           count: overheadKeys.size,
+          // Overhead aircraft inside the Nearby radius; countNear adds them to the count.
+          ...(dual && { nearbyCount: overheadNearbyCount }),
           items: overheadBest.map(({ point, at, score }) =>
             spatialRow(layerId, name, read(point), at, -score),
           ),
