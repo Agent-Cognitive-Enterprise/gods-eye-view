@@ -268,8 +268,9 @@ test('the AIS ingest tap publishes stored envelopes only and returns the store a
   );
   assert.match(
     live,
-    // Upstream passes the subscription's worldwide flag through (7646568a).
-    /ingestEnvelope: tapRegionalAisIngest\(\s*\(envelope\) =>\s*ingestAisStreamEnvelope\(envelope, worldwide\),?\s*\)/,
+    // Upstream passes the subscription's worldwide flag through (7646568a),
+    // held in a module variable since its Omnibar Context work (ec909ccd).
+    /ingestEnvelope: tapRegionalAisIngest\(\s*\(envelope\) =>\s*ingestAisStreamEnvelope\(envelope, _aisSubscriptionWorldwide\),?\s*\)/,
   );
 });
 
