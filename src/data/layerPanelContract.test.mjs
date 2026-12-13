@@ -90,7 +90,6 @@ function surfaces() {
 
 test(
   'every registered layer keeps the layer panel interface',
-  { timeout: 120_000 },
   async (t) => {
     // The wall clock stands still: rows count down to their next retry in
     // whole seconds, so a second passing mid-test would repaint them for real
