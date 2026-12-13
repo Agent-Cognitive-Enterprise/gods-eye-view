@@ -279,7 +279,7 @@ const isRecord = (value) =>
  * nothing: the reruns happen only when every new failure could be excused,
  * and the gate passes only when every one was. So nothing is rerun when a
  * new failure is a whole-file or unnamed one, is filed under a batch rather
- * than a file, or is in no batch (an allocation probe, run once by design),
+ * than a file, or is in no batch (run outside the batches, so never rerun),
  * nor when new failures span more than FLAKY_BATCHES batches; and the reruns
  * stop at the first file that fails all of its own, at a rerun cut short
  * (no summary, no tests, or a failure it could not file under a file of the

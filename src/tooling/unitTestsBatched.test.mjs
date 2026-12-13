@@ -128,28 +128,12 @@ test('the checker and the runner agree on what always counts as new', () => {
 /**
  * A fake node. `alone[file]` is the recap entries that file fails with when
  * run by itself (in a batch too); `together` adds entries only a multi-file
- * run shows; `probe` gives an allocation probe's statuses, run after run.
+ * run shows.
  */
-function fakeRun({ alone = {}, together = [], probe = [] } = {}, calls = []) {
-  let probeRun = 0;
+function fakeRun({ alone = {}, together = [] } = {}, calls = []) {
   return (args) => {
     calls.push(args);
     const files = args.filter((a) => a.endsWith('.test.mjs'));
-    if (args.includes('--expose-gc')) {
-      const status = probe[probeRun++] ?? 0;
-      return {
-        status,
-        output: status
-          ? recap([
-              {
-                at: `${files[0]}:5:1`,
-                name: 'budget',
-                error: 'Error: 12 KB over',
-              },
-            ])
-          : 'ℹ tests 1\nℹ pass 1\nℹ fail 0',
-      };
-    }
     const entries = files.flatMap((f) => alone[f] ?? []);
     if (files.length > 1) entries.push(...together);
     return {
@@ -169,7 +153,6 @@ test('batches the files, then names each failure by its file', () => {
   const summary = runBatched({
     files,
     batchSize: 3,
-    calibrated: false,
     root: ROOT,
     run: fakeRun(
       {
@@ -201,7 +184,6 @@ test('a test a helper module defines is filed under the test file that ran it', 
   };
   const summary = runBatched({
     files: ['src/flights.test.mjs', 'src/military.test.mjs'],
-    calibrated: false,
     root: ROOT,
     run: fakeRun({
       alone: {
@@ -220,7 +202,6 @@ test('a test a helper module defines is filed under the test file that ran it', 
 test('a failure seen only in the batch is kept, even when another file fails alone', () => {
   const summary = runBatched({
     files: ['src/known.test.mjs', 'src/racy.test.mjs'],
-    calibrated: false,
     root: ROOT,
     run: fakeRun({
       alone: {
@@ -272,7 +253,6 @@ test('a batch failure is matched by name, so a varying error line does not make 
   };
   const summary = runBatched({
     files: ['src/known.test.mjs', 'src/b.test.mjs'],
-    calibrated: false,
     root: ROOT,
     run,
   });
@@ -288,43 +268,12 @@ test('a batch that failed without naming anything, while every file passed alone
       : { status: 0, output: 'ℹ tests 1' };
   const summary = runBatched({
     files: ['src/a.test.mjs', 'src/b.test.mjs'],
-    calibrated: false,
     root: ROOT,
     run,
   });
   const [[file, keys]] = Object.entries(summary.failures);
   assert.match(file, /^batch 1 \(src\/a\.test\.mjs … src\/b\.test\.mjs\)$/);
   assert.match(keys[0], /^\(unattributed\) the batch exited ETIMEDOUT/);
-});
-
-test('allocation probes run once each, alone, and only where calibrated', () => {
-  const probe = 'src/data/focusAllocations.test.mjs';
-  const calls = [];
-  // Fails on the first run and would pass on a second: the miss is kept.
-  const summary = runBatched({
-    files: ['src/a.test.mjs', probe],
-    calibrated: true,
-    root: ROOT,
-    run: fakeRun({ probe: [1, 0] }, calls),
-  });
-  const probeCalls = calls.filter((a) => a.includes(probe));
-  assert.equal(probeCalls.length, 1);
-  assert.deepEqual(probeCalls[0], [
-    '--expose-gc',
-    '--test',
-    '--test-reporter=spec',
-    '--test-concurrency=1',
-    probe,
-  ]);
-  assert.deepEqual(summary.failures, { [probe]: ['budget [Error]'] });
-  const skipped = [];
-  runBatched({
-    files: [probe],
-    calibrated: false,
-    root: ROOT,
-    run: fakeRun({}, skipped),
-  });
-  assert.equal(skipped.length, 0);
 });
 
 test('only failures the branch does not share count as new, repeats counted; the marked kinds always count', () => {
@@ -521,7 +470,6 @@ test('a batch killed or crashed without a recap is a failure even when a file of
   };
   const summary = runBatched({
     files: ['src/known.test.mjs', 'src/hangs.test.mjs'],
-    calibrated: false,
     root: ROOT,
     run,
   });
@@ -572,7 +520,6 @@ test('the summary lists each batch; together, a failing batch is filed by file w
   const summary = runBatched({
     files,
     batchSize: 3,
-    calibrated: false,
     root: ROOT,
     solo: false,
     run: fakeRun(
@@ -602,7 +549,6 @@ test('the summary lists each batch; together, a failing batch is filed by file w
 test('together, a batch that failed without a recap is a failure of the batch', () => {
   const summary = runBatched({
     files: ['src/a.test.mjs', 'src/b.test.mjs'],
-    calibrated: false,
     root: ROOT,
     solo: false,
     run: () => ({ status: null, error: 'ETIMEDOUT', output: '' }),

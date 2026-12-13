@@ -5,20 +5,17 @@
 // `npm test` hands every test file to one `node --test` command. On Windows
 // that command line passed the 32,767-character limit at about 1,200 files, and
 // the spawn fails with ENAMETOOLONG before any test runs. This runs the same
-// files, with the same Node flags and the same allocation probes, BATCH_SIZE at
-// a time. When a batch fails, each of its files is run alone so the report
+// files, with the same Node flags, BATCH_SIZE at a time. When a batch fails, each of its files is run alone so the report
 // names the failing tests by file, and anything the batch failed that no file
 // failed alone is kept too.
 //
-// It reuses run-unit-tests.mjs's file list, flags and probe arguments, but
-// repeats its order of phases (ordinary files, then each probe alone, probes
-// only on a calibrated Node unless GEV_REQUIRE_ALLOCATION_GATE=1): when
-// upstream changes that order, change it here as well.
+// It reuses run-unit-tests.mjs's file list and flags, and like it runs every
+// file in one phase (upstream dropped its separately run allocation probes in
+// #2325): when upstream adds phases again, add them here as well.
 //
 //   node scripts/run-unit-tests-batched.mjs [--json] [--files a.test.mjs,b.test.mjs] [--together]
 //
-// --files runs only those files (allocation probes among them in their own
-// isolated processes). --together skips the solo reruns of a failing batch: a
+// --files runs only those files. --together skips the solo reruns of a failing batch: a
 // failure is filed under the file whose test failed, as the batch saw it
 // (scripts/upstream-check.mjs runs a batch again this way to tell a flaky
 // test from a broken one). --json prints the summary as JSON on the last
@@ -29,12 +26,8 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
-  ALLOCATION_TEST_FILES,
   UNIT_TEST_NODE_FLAGS,
-  allocationTestArgs,
-  buildUnitTestPlan,
   discoverUnitTestFiles,
-  isCalibratedAllocationRuntime,
 } from './run-unit-tests.mjs';
 
 export const BATCH_SIZE = 60;
@@ -141,13 +134,10 @@ export function runBatched({
   files,
   run,
   batchSize = BATCH_SIZE,
-  calibrated = isCalibratedAllocationRuntime(),
   root = process.cwd(),
   solo: runAlone = true,
 }) {
-  const allocation = new Set(ALLOCATION_TEST_FILES);
-  const ordinary = files.filter((file) => !allocation.has(file));
-  const probes = files.filter((file) => allocation.has(file));
+  const ordinary = files;
   const totals = { tests: 0, pass: 0, fail: 0 };
   const batches = [];
   const failures = {};
@@ -235,22 +225,6 @@ export function runBatched({
         `${ALWAYS_NEW[1]}the batch ${exitText(result)}; every file passed alone`,
       );
   }
-  // As in run-unit-tests.mjs: the probes run only where their budgets are
-  // calibrated. Each runs once: a budget miss is not retried away.
-  if (!calibrated && probes.length) {
-    const why = `allocation microbenchmarks need Node 24 or 26; running ${process.versions.node}`;
-    if (process.env.GEV_REQUIRE_ALLOCATION_GATE === '1')
-      for (const file of probes) record(file, `${ALWAYS_NEW[1]}${why}`);
-    else console.warn(`[unit] SKIPPED ${probes.length} ${why}`);
-  }
-  if (calibrated)
-    for (const file of probes) {
-      const args = [...allocationTestArgs(file)];
-      args.splice(args.indexOf('--test') + 1, 0, '--test-reporter=spec');
-      const result = run(args);
-      add(summaryCounts(result.output));
-      settle(file, result);
-    }
   return { files: files.length, ...totals, failures, errors, batches };
 }
 
@@ -301,14 +275,12 @@ const invokedPath = process.argv[1]
 if (import.meta.url === invokedPath) {
   const args = process.argv.slice(2);
   const at = args.indexOf('--files');
-  const all = discoverUnitTestFiles();
-  const plan = buildUnitTestPlan(all);
   const files =
     at >= 0
       ? String(args[at + 1] ?? '')
           .split(',')
           .filter(Boolean)
-      : [...plan.parallel, ...plan.serializedAllocations];
+      : discoverUnitTestFiles();
   const summary = runBatched({
     files,
     run: nodeRunner(process.cwd()),
