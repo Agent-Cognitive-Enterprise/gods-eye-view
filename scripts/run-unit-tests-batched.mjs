@@ -5,9 +5,9 @@
 // `npm test` hands every test file to one `node --test` command. On Windows
 // that command line passed the 32,767-character limit at about 1,200 files, and
 // the spawn fails with ENAMETOOLONG before any test runs. This runs the same
-// files, with the same Node flags, BATCH_SIZE at a time. When a batch fails, each of its files is run alone so the report
-// names the failing tests by file, and anything the batch failed that no file
-// failed alone is kept too.
+// files, with the same Node flags, BATCH_SIZE at a time. When a batch fails,
+// each of its files is run alone so the report names the failing tests by
+// file, and anything the batch failed that no file failed alone is kept too.
 //
 // It reuses run-unit-tests.mjs's file list and flags, and like it runs every
 // file in one phase (upstream dropped its separately run allocation probes in
@@ -137,7 +137,6 @@ export function runBatched({
   root = process.cwd(),
   solo: runAlone = true,
 }) {
-  const ordinary = files;
   const totals = { tests: 0, pass: 0, fail: 0 };
   const batches = [];
   const failures = {};
@@ -169,8 +168,8 @@ export function runBatched({
     for (const test of named) record(file, keyOf(test), test.error);
     return named.map(keyOf);
   };
-  for (let i = 0; i < ordinary.length; i += batchSize) {
-    const batch = ordinary.slice(i, i + batchSize);
+  for (let i = 0; i < files.length; i += batchSize) {
+    const batch = files.slice(i, i + batchSize);
     batches.push(batch);
     const result = run(['--test', '--test-reporter=spec', ...batch]);
     add(summaryCounts(result.output));

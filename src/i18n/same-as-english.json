@@ -930,8 +930,7 @@
     "CPU {before} → {after}",
     "{value} h",
     "{value} min",
-    "{value} ms",
-    "Rectangle"
+    "{value} ms"
   ],
   "it": [
     "1 min/s",

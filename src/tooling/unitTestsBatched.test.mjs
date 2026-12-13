@@ -276,6 +276,23 @@ test('a batch that failed without naming anything, while every file passed alone
   assert.match(keys[0], /^\(unattributed\) the batch exited ETIMEDOUT/);
 });
 
+test('every file runs exactly once, in order, across the batches', () => {
+  const files = Array.from({ length: 7 }, (_, i) => `src/f${i}.test.mjs`);
+  const calls = [];
+  const summary = runBatched({
+    files,
+    batchSize: 3,
+    root: ROOT,
+    run: fakeRun({}, calls),
+  });
+  assert.deepEqual(summary.batches.flat(), files);
+  assert.deepEqual(
+    calls.flatMap((args) => args.filter((a) => a.endsWith('.test.mjs'))),
+    files,
+  );
+  assert.equal(summary.tests, files.length);
+});
+
 test('only failures the branch does not share count as new, repeats counted; the marked kinds always count', () => {
   const whole = `${ALWAYS_NEW[0]}src/w.test.mjs`;
   const none = `${ALWAYS_NEW[1]}exited 1 without naming a failing test`;

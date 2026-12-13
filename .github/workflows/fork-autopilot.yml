@@ -32,9 +32,6 @@ concurrency:
   group: fork-autopilot-${{ inputs.ref || github.ref }}
   cancel-in-progress: true
 
-env:
-  GEV_REQUIRE_ALLOCATION_GATE: '0'
-
 jobs:
   verify:
     name: Gates, audit and Autopilot tests
