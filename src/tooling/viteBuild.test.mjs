@@ -36,8 +36,10 @@ test('explicit build inputs preserve browser-only defines, plugin order and loop
   assert.equal(config.plugins[1].enforce, 'pre');
   assert.equal(config.plugins[2].name, 'host-check');
   assert.equal(config.plugins[2].enforce, 'pre');
-  assert.equal(config.plugins[4].name, 'vite:vue');
-  assert.equal(config.plugins[5], plugin);
+  assert.equal(config.plugins[3].name, 'request-target');
+  assert.equal(config.plugins[3].enforce, 'pre');
+  assert.equal(config.plugins[5].name, 'vite:vue');
+  assert.equal(config.plugins[6], plugin);
   assert.equal(config.server.host, 'localhost');
   assert.equal(config.server.port, 4173);
   assert.deepEqual(config.server.allowedHosts, ['localhost', '127.0.0.1']);
@@ -143,7 +145,7 @@ test('build helper does not discover environment values or construct local provi
       undefined,
     );
     assert.deepEqual(
-      config.plugins.slice(5).map((plugin) => plugin.name),
+      config.plugins.slice(6).map((plugin) => plugin.name),
       ['embed-framing', 'panel-build', 'locale-chunks'],
     );
   } finally {
@@ -155,7 +157,7 @@ test('build helper does not discover environment values or construct local provi
 test('root config keeps the standalone provider order', () => {
   const config = standaloneConfig({ mode: 'test' }, { nominatimStorageDir });
   const standaloneProviders = config.plugins
-    .slice(5, -8)
+    .slice(6, -8)
     .map((plugin) => plugin.name);
   assert.equal(
     standaloneProviders.filter((name) => name === 'gemini-live-proxy').length,

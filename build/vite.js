@@ -6,6 +6,7 @@ import { DEFAULT_ALLOWED_HOSTS, hostCheckPlugin } from './allowedHosts.js';
 import { embedFramingPlugin } from './embed-framing.js';
 import { panelBuildPlugin } from './panel.js';
 import { photonEndpointSetting } from './photonEndpoint.js';
+import { requestTargetPlugin } from './requestTarget.js';
 import { localeChunksPlugin } from './localeChunks.js';
 
 /**
@@ -197,6 +198,8 @@ export function createBrowserViteConfig({
       apiResponseHeadersPlugin(),
       // Next, so no provider route answers a Host the server does not allow.
       hostCheckPlugin(),
+      // Then, so no route gets a target its URL parse would throw on.
+      requestTargetPlugin(),
       cesium(),
       // Application views are Vue single-file components.
       vue(VUE_PLUGIN_OPTIONS),
