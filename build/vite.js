@@ -198,7 +198,7 @@ export function createBrowserViteConfig({
       apiResponseHeadersPlugin(),
       // Next, so no provider route answers a Host the server does not allow.
       hostCheckPlugin(),
-      // Then, so no route gets a target its URL parse would throw on.
+      // Wraps the server, so no route gets a target its URL parse throws on.
       requestTargetPlugin(),
       cesium(),
       // Application views are Vue single-file components.
