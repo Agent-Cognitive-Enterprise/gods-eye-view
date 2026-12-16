@@ -1,12 +1,15 @@
+import { createHash } from 'node:crypto';
+
 /**
- * Refuses request targets a route could not parse (fork addition).
+ * Refuses requests that would end the server process (fork addition).
  *
  * Routes parse `req.url` with `new URL(req.url, base)`, many of them in async
  * middleware, where a throw is an unhandled rejection and ends the process. A
  * mounted route gets the target without its mount path, so `/api/wind//`
  * reaches it as `//`, which is a URL with an empty host and does not parse.
  * Connect itself throws on some targets before its first middleware, and
- * Vite's own upgrade listener on others, so this runs ahead of both.
+ * Vite's own upgrade listener on others, so this runs ahead of both. Its live
+ * reload socket also throws on malformed frames and messages.
  */
 
 // A run of slashes starts a host when a mount path ends just before it.
@@ -34,30 +37,89 @@ export function isParsableTarget(target) {
   return true;
 }
 
-/** Puts the check ahead of a server's middleware and its upgrade listeners. */
-export function guardRequestTargets({ middlewares, httpServer }) {
+/** Puts the check ahead of everything a server's middleware does. */
+export function guardRequestTargets({ middlewares }) {
   const handle = middlewares.handle;
   middlewares.handle = function guardedHandle(req, res, next) {
     if (isParsableTarget(req.url)) return handle.call(this, req, res, next);
     res.writeHead(400, { 'Content-Type': 'text/plain' });
     res.end('Bad request target.');
   };
+}
+
+const CLOSE_FRAME = Buffer.from([0x88, 0x02, 0x03, 0xe8]); // 1000, normal
+
+/**
+ * Accepts and closes a `vite-ping` socket, how a page learns that the server is
+ * back. Vite's answer has no error listener, so a bad frame would be fatal.
+ */
+function answerPing(req, socket) {
+  const key = req.headers['sec-websocket-key'];
+  if (!/^[+/0-9A-Za-z]{22}==$/.test(key ?? '')) return socket.destroy();
+  const accept = createHash('sha1')
+    .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+    .digest('base64');
+  socket.write(
+    'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n' +
+      `Connection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n` +
+      'Sec-WebSocket-Protocol: vite-ping\r\n\r\n',
+  );
+  socket.end(CLOSE_FRAME);
+  socket.setTimeout(5000, () => socket.destroy());
+  socket.resume();
+}
+
+const optionalText = (value) =>
+  value === undefined || typeof value === 'string';
+
+/** Whether a page's message is the one Vite's client sends and Vite can read. */
+export function isInvalidateMessage(raw) {
+  try {
+    const { type, event, data } = JSON.parse(String(raw));
+    return (
+      type === 'custom' &&
+      event === 'vite:invalidate' &&
+      typeof data.path === 'string' &&
+      optionalText(data.message) &&
+      optionalText(data.firstInvalidatedBy)
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Puts checks ahead of the dev server's live reload socket. */
+export function guardLiveReload({ httpServer, ws }) {
   httpServer?.prependListener('upgrade', (req, socket) => {
-    if (req.url !== '*' && isParsableTarget(req.url)) return;
+    const ping = req.headers['sec-websocket-protocol'] === 'vite-ping';
+    const bad = req.url === '*' || !isParsableTarget(req.url);
+    if (!bad && !ping) return;
     // The other listeners still run: leave them nothing to parse or accept.
     req.url = '/';
     delete req.headers['sec-websocket-protocol'];
     socket.on('error', () => {});
-    socket.destroy();
+    if (bad) socket.destroy();
+    else answerPing(req, socket);
+  });
+  ws.on('connection', (socket) => {
+    const listeners = socket.listeners('message');
+    socket.removeAllListeners('message');
+    socket.on('message', (raw, ...rest) => {
+      if (isInvalidateMessage(raw))
+        for (const listener of listeners) listener.call(socket, raw, ...rest);
+    });
   });
 }
 
-/** Vite plugin applying the check on the dev and preview servers. */
+/** Vite plugin applying the checks on the dev and preview servers. */
 export function requestTargetPlugin() {
   return {
     name: 'request-target',
     enforce: 'pre',
-    configureServer: guardRequestTargets,
+    configureServer(server) {
+      guardRequestTargets(server);
+      guardLiveReload(server);
+    },
     configurePreviewServer: guardRequestTargets,
   };
 }

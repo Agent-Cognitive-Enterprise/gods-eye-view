@@ -4,6 +4,7 @@ import test from 'node:test';
 import { createServer } from 'vite';
 import { hostCheckPlugin } from '../../build/allowedHosts.js';
 import {
+  isInvalidateMessage,
   isParsableTarget,
   requestTargetPlugin,
 } from '../../build/requestTarget.js';
@@ -72,6 +73,26 @@ test('a long target is checked quickly', () => {
   assert.ok(performance.now() - started < 500);
 });
 
+test("only a well-formed message of Vite's client is passed on", () => {
+  const message = (data, event = 'vite:invalidate', type = 'custom') =>
+    JSON.stringify({ type, event, data });
+  assert.equal(isInvalidateMessage(message({ path: '/a.js' })), true);
+  for (const raw of [
+    '',
+    'null',
+    '{',
+    '[]',
+    message(null),
+    message({}),
+    message({ path: 1 }),
+    message({ path: '/a.js', message: {} }),
+    message({ path: '/a.js', firstInvalidatedBy: [] }),
+    message(null, 'vite:invoke'),
+    message({ id: 'send:1', name: 'fetchModule', data: [] }, 'vite:invoke'),
+  ])
+    assert.equal(isInvalidateMessage(raw), false, raw);
+});
+
 test('the browser config includes the guard after the Host check', () => {
   const names = createBrowserViteConfig()
     .plugins.flat(Infinity)
@@ -112,12 +133,13 @@ test('a Vite server refuses them over a socket and still connects its client', a
   try {
     await server.listen();
     const { port } = server.httpServer.address();
-    const send = (target, headers = '') =>
+    const send = (target, headers = '', body = '') =>
       new Promise((resolve, reject) => {
         let answer = '';
         const socket = net.connect(port, '127.0.0.1', () =>
           socket.write(
-            `GET ${target} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n${headers || 'Connection: close\r\n'}\r\n`,
+            `GET ${target} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n${headers || 'Connection: close\r\n'}\r\n${body}`,
+            'latin1',
           ),
         );
         socket.setTimeout(10_000, () => socket.destroy(new Error('timeout')));
@@ -136,14 +158,47 @@ test('a Vite server refuses them over a socket and still connects its client', a
     const upgrade = 'Connection: Upgrade\r\nUpgrade: x\r\n';
     for (const target of ['*%', '*[', '*:a', '*', '//', 'http://[/'])
       assert.equal(await send(target, upgrade), '', target);
-    const hmr = new WebSocket(
-      `ws://127.0.0.1:${port}/?token=${server.config.webSocketToken}`,
-      'vite-hmr',
+    const open = (protocol) =>
+      new Promise((resolve, reject) => {
+        const client = new WebSocket(
+          `ws://127.0.0.1:${port}/?token=${server.config.webSocketToken}`,
+          protocol,
+        );
+        client.onopen = () => resolve(client);
+        client.onerror = () => reject(new Error(`no ${protocol} connection`));
+      });
+    const closed = (client) =>
+      new Promise(
+        (resolve) => (client.onclose = (event) => resolve(event.code)),
+      );
+    assert.equal(await closed(await open('vite-ping')), 1000);
+    // Frames the WebSocket parser refuses, sent with the handshake.
+    const handshake =
+      'Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n' +
+      'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: ';
+    for (const protocol of ['vite-ping', 'vite-hmr'])
+      assert.equal(
+        await send('/', `${handshake}${protocol}\r\n`, '\xff\xff\xff\xff'),
+        '101',
+        protocol,
+      );
+    const reached = [];
+    server.ws.on('vite:invoke', (data) => reached.push(data));
+    server.ws.on('vite:invalidate', (data) => reached.push(data.path));
+    const hmr = await open('vite-hmr');
+    for (const event of ['vite:invoke', 'vite:invalidate'])
+      for (const data of [null, {}])
+        hmr.send(JSON.stringify({ type: 'custom', event, data }));
+    hmr.send(
+      JSON.stringify({
+        type: 'custom',
+        event: 'vite:invalidate',
+        data: { path: '/none.js' },
+      }),
     );
-    await new Promise((resolve, reject) => {
-      hmr.onopen = resolve;
-      hmr.onerror = () => reject(new Error('the client could not connect'));
-    });
+    for (let i = 0; i < 100 && !reached.length; i += 1)
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(reached, ['/none.js']);
     hmr.close();
     assert.deepEqual(failures, []);
   } finally {
