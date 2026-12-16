@@ -2,6 +2,7 @@ import { createGroundFloor } from '../services/groundFloor.js';
 import * as terrain from './terrainHeights.js';
 const groundFloor = createGroundFloor({ terrain });
 export const {
+  floorRevision,
   GROUND_FLOOR_LIFT_M,
   coarseFloorCoord,
   floorAltitudeM,
@@ -23,6 +24,10 @@ export const {
   cachedMeshFloor,
   _clearMeshFloorCellsForTest,
   cachedGroundFloor,
+  floorPoint,
+  readFloorPoint,
+  pinFloorPoint,
+  unpinFloorPoint,
   takeFloorChanges,
   importFloorChanges,
   floorReader,

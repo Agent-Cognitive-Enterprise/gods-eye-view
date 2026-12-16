@@ -251,9 +251,13 @@ const PLACE_NAMES = Object.freeze({
 const PLACE_TEXT = Object.freeze({
   home: msg('Home'),
   family: msg('Family'),
-  travel: msg('Travel'),
   custom: msg('Custom place'),
 });
+/** A saved place's name. "Travel" has a context: upstream's is a travel mode. */
+const placeText = (place) =>
+  place === 'travel'
+    ? t('Travel', { context: 'place' })
+    : t(PLACE_TEXT[place] ?? msg('Home'));
 
 const el = (doc, tag, className, text) => {
   const node = doc.createElement(tag);
@@ -659,7 +663,7 @@ export function createIntelConsole({
             event.proximity?.weight > 0
               ? t('{distance} from {place}', {
                   distance: formatQuantity(event.proximity.km, 'km'),
-                  place: t(PLACE_TEXT[event.proximity.place] ?? msg('Home')),
+                  place: placeText(event.proximity.place),
                 })
               : null,
           ]
@@ -739,7 +743,7 @@ export function createIntelConsole({
         documentRef,
         'span',
         'intel-muted',
-        `${t(PLACE_TEXT[placeSlot])}: ${current ? coordText(current) : t('not set')}`,
+        `${placeText(placeSlot)}: ${current ? coordText(current) : t('not set')}`,
       ),
     );
     if (placeNote)
@@ -776,7 +780,7 @@ export function createIntelConsole({
     const saved = settings.homeLocations?.find((p) => p.label === label);
     placeNote = saved
       ? t('{place} saved: {position}', {
-          place: t(PLACE_TEXT[label]),
+          place: placeText(label),
           position: coordText(saved),
         })
       : notice || t('Could not save the camera rules');
