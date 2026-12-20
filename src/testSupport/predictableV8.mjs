@@ -15,7 +15,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -114,7 +114,8 @@ export function predictableTests(
           // The file in a process of its own, so a test's output reaches
           // the reporter only as events.
           '--test-isolation=process',
-          `--test-reporter=${REPORTER}`,
+          // A URL, not a path: on Windows the ESM loader reads C:\ as a scheme.
+          `--test-reporter=${pathToFileURL(REPORTER).href}`,
           // A file only the reporter writes: what the child prints, a
           // preloaded module's output included, cannot reach it.
           `--test-reporter-destination=${resultsFile}`,
