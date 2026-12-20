@@ -15,6 +15,11 @@ import { useLiveTvStore } from '../../stores/liveTv.js';
 // editor, or a layout that hides the column (phones, embed, clean view) stops it.
 // It starts muted on every load; while narration speaks (`gev:speech` from
 // src/voice/localAudio.js) the sound drops, then returns to where it was.
+// The picture can be enlarged to a quarter of the screen (half its width and
+// height) and back: the corner button for every channel, a click on the
+// picture for a stream played here (YouTube's frame takes its own clicks), and
+// Esc. Large, it is moved to the page's body, since the column's glass would
+// hold a fixed box inside it; a YouTube frame reloads when moved.
 const PANEL_ID = 'live-tv-panel';
 const DUCKED = 0.2;
 const store = useLiveTvStore();
@@ -34,6 +39,8 @@ const speaking = computed(() => speakers.value > 0);
 /** Whether the panel is laid out at all (phones, embed and clean view hide the column). */
 const onScreen = ref(true);
 const video = ref(null);
+/** The picture enlarged to a quarter of the screen. */
+const big = ref(false);
 const frame = ref(null);
 const sources = computed(() => {
   if (!current.value) return [];
@@ -73,6 +80,41 @@ const host = computed(() => {
     return '';
   }
 });
+
+function toggleBig() {
+  big.value = !big.value;
+}
+// Shrink before the screen goes, so it never lingers or comes back large.
+watch(showing, (value) => {
+  if (!value) big.value = false;
+});
+// Esc shrinks the picture, unless something else already took the key (one
+// that calls preventDefault: a dialog, an open card) or an input method is composing.
+function onKeydown(event) {
+  if (!big.value || event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+  event.preventDefault();
+  big.value = false;
+}
+// A YouTube frame reloads when moved: it restarts with the sound as it is
+// now, shows Loading until it plays again, and has its full startup time.
+watch(big, () => {
+  const source = active.value;
+  if (!showing.value || !source || source.kind === 'hls') return;
+  stopGuard?.();
+  status.value = 'loading';
+  embedSrc.value = youtubeEmbedUrl(source, { muted: muted.value, origin });
+  stopGuard = startupGuard(YOUTUBE_STARTUP_MS, () => {
+    if (active.value === source && status.value !== 'live') nextSource();
+  });
+});
+// The size button moves with the picture: keep the keyboard on it.
+const sizeButton = ref(null);
+async function toggleBigFromButton() {
+  toggleBig();
+  await nextTick();
+  const element = sizeButton.value?.$el ?? sizeButton.value;
+  element?.focus?.();
+}
 
 function pick(id) {
   if (current.value?.id === id && !exhausted.value) return;
@@ -115,14 +157,16 @@ function stopStream() {
 
 // Volume: the person's own level is kept and only lowered while narration speaks.
 let hlsVolume = 1;
-let youtubeVolume = 100;
+/** The YouTube player's own level, once it reports one. */
+let youtubeVolume = null;
 function applyMute() {
   if (video.value) video.value.muted = muted.value;
   ytCommand(muted.value ? 'mute' : 'unMute');
 }
 function applyDuck() {
   if (video.value) video.value.volume = speaking.value ? hlsVolume * DUCKED : hlsVolume;
-  ytCommand('setVolume', [Math.round(speaking.value ? youtubeVolume * DUCKED : youtubeVolume)]);
+  const level = youtubeVolume ?? 100;
+  ytCommand('setVolume', [Math.round(speaking.value ? level * DUCKED : level)]);
 }
 function onVolumeChange() {
   // A change made on the player while nothing is ducked is the person's level.
@@ -188,7 +232,9 @@ function ytCommand(func, args = []) {
 function frameLoaded() {
   frame.value?.contentWindow?.postMessage(JSON.stringify({ event: 'listening', id: PANEL_ID, channel: 'widget' }), '*');
   applyMute();
-  if (speaking.value) applyDuck();
+  // A reloaded frame (enlarged or shrunk) gets the person's own level back;
+  // a first load keeps the player's until it reports one.
+  if (speaking.value || youtubeVolume !== null) applyDuck();
 }
 function onMessage(event) {
   if (!frame.value || event.source !== frame.value.contentWindow) return;
@@ -211,12 +257,18 @@ function onSpeech(event) {
   speakers.value = Math.max(0, speakers.value + (event.detail?.speaking ? 1 : -1));
 }
 
-// Phones, embed mode and clean view hide the column by layout; a stream nobody
-// can see or stop must not keep playing.
+// Phones and embed mode hide the column by layout; clean view, recording and
+// scene playback, and Stories, by body classes that fade it out. A stream nobody can see or
+// stop must not keep playing (nor, enlarged, appear in a recording).
+const HIDING_CLASSES = ['ui-clean-view', 'recording-mode', 'scene-playback-mode', 'stories-mode'];
 let observer = null;
 function measureOnScreen() {
   const doc = globalThis.document;
   const view = doc?.defaultView;
+  if (HIDING_CLASSES.some((name) => doc?.body?.classList?.contains(name))) {
+    onScreen.value = false;
+    return;
+  }
   let element = doc?.getElementById(PANEL_ID)?.parentElement ?? null;
   for (; element && element !== doc.body; element = element.parentElement) {
     if (view?.getComputedStyle?.(element).display === 'none') {
@@ -230,6 +282,7 @@ onMounted(() => {
   globalThis.addEventListener?.('message', onMessage);
   globalThis.addEventListener?.('gev:speech', onSpeech);
   globalThis.addEventListener?.('resize', measureOnScreen);
+  globalThis.addEventListener?.('keydown', onKeydown);
   const body = globalThis.document?.body;
   if (body && typeof globalThis.MutationObserver === 'function') {
     observer = new globalThis.MutationObserver(measureOnScreen);
@@ -243,6 +296,7 @@ onBeforeUnmount(() => {
   globalThis.removeEventListener?.('message', onMessage);
   globalThis.removeEventListener?.('gev:speech', onSpeech);
   globalThis.removeEventListener?.('resize', measureOnScreen);
+  globalThis.removeEventListener?.('keydown', onKeydown);
 });
 
 // Settings: an editable copy, saved only when every row checks out.
@@ -307,10 +361,18 @@ const listErrors = computed(() => errors.value.filter((e) => e.channel === 0).ma
         <div class="live-tv-channels" role="group" :aria-label="t('Live TV channels')">
           <UiButton v-for="channel in channels" :key="channel.id" class="data-toggle-chip" pressed-class="active" :pressed="current?.id === channel.id" @click="pick(channel.id)">{{ channel.name }}</UiButton>
         </div>
-        <div v-if="current" class="live-tv-screen">
-          <video v-if="showing && active?.kind === 'hls'" ref="video" class="live-tv-media" playsinline :aria-label="current.name" @volumechange="onVolumeChange"></video>
-          <iframe v-else-if="showing && embedSrc" :key="frameKey" ref="frame" class="live-tv-media" :src="embedSrc" :title="current.name" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen referrerpolicy="strict-origin-when-cross-origin" @load="frameLoaded"></iframe>
-          <p v-else-if="status === 'failed'" class="live-tv-empty" role="alert">{{ statusText }}<br />{{ t('It may not be available in your region, or its address has changed.') }}</p>
+        <div v-if="current" class="live-tv-slot">
+          <Teleport to="body" :disabled="!big">
+            <div class="live-tv-screen" :class="{ 'is-big': big }">
+              <video v-if="showing && active?.kind === 'hls'" ref="video" class="live-tv-media" playsinline :aria-label="current.name" @volumechange="onVolumeChange" @click="toggleBig"></video>
+              <iframe v-else-if="showing && embedSrc" :key="frameKey" ref="frame" class="live-tv-media" :src="embedSrc" :title="current.name" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen referrerpolicy="strict-origin-when-cross-origin" @load="frameLoaded"></iframe>
+              <p v-else-if="status === 'failed'" class="live-tv-empty" role="alert">{{ statusText }}<br />{{ t('It may not be available in your region, or its address has changed.') }}</p>
+              <UiButton v-if="showing" ref="sizeButton" class="live-tv-size" :label="big ? t('Shrink') : t('Expand')" @click.stop="toggleBigFromButton"><span aria-hidden="true">{{ big ? '⤡' : '⤢' }}</span></UiButton>
+            </div>
+          </Teleport>
+          <div v-if="big" class="live-tv-screen live-tv-placeholder">
+            <UiButton class="data-toggle-chip" @click="toggleBig">{{ t('Shrink') }}</UiButton>
+          </div>
         </div>
         <p v-else class="live-tv-empty intel-muted">{{ t('Pick a channel to start. Nothing plays until you do.') }}</p>
         <div v-if="current" class="live-tv-controls">

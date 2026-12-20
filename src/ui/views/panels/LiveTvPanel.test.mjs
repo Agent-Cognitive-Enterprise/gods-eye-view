@@ -365,3 +365,148 @@ test('when the browser will not store the list, nothing changes and it says so',
   assert.equal(store.channels.length, 8);
   assert.match(root().textContent, /would not save the list/);
 });
+
+// The picture enlarged to a quarter of the screen and back.
+const screenBox = () => document.querySelector('.live-tv-screen:not(.live-tv-placeholder)');
+const sizeButton = () => document.querySelector('.live-tv-size');
+
+test('the corner button enlarges a YouTube channel out of the column and shrinks it back', async (t) => {
+  const { root, chip } = mount(t);
+  chip('CNN').click();
+  await settle();
+  assert.equal(sizeButton().getAttribute('aria-label'), 'Expand');
+  assert.ok(root().contains(screenBox()), 'small, it stays in the panel');
+  sizeButton().click();
+  await settle();
+  assert.ok(screenBox().classList.contains('is-big'));
+  assert.equal(screenBox().parentElement, document.body, 'large, it sits on the body, clear of the column');
+  assert.ok(screenBox().querySelector('iframe'), 'the picture goes with it');
+  assert.equal(sizeButton().getAttribute('aria-label'), 'Shrink');
+  assert.ok(root().querySelector('.live-tv-placeholder'), 'the panel keeps its place');
+  sizeButton().click();
+  await settle();
+  assert.ok(!screenBox().classList.contains('is-big'));
+  assert.ok(root().contains(screenBox()));
+  assert.ok(root().querySelector('.live-tv-screen iframe'));
+  assert.equal(root().querySelector('.live-tv-placeholder'), null);
+});
+
+test('the panel\'s Shrink and Esc both shrink it; Esc does nothing when small', async (t) => {
+  const { root, chip, button } = mount(t);
+  chip('CNN').click();
+  await settle();
+  const esc = () => {
+    const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    document.body.dispatchEvent(event);
+    return event;
+  };
+  assert.equal(esc().defaultPrevented, false, 'small, Esc is left to others');
+  sizeButton().click();
+  await settle();
+  button('Shrink').click();
+  await settle();
+  assert.ok(!screenBox().classList.contains('is-big'));
+  sizeButton().click();
+  await settle();
+  assert.equal(esc().defaultPrevented, true, 'large, Esc is taken');
+  await settle();
+  assert.ok(!screenBox().classList.contains('is-big'));
+  assert.ok(root().contains(screenBox()));
+});
+
+test('a click on a stream played here toggles its size', async (t) => {
+  const canPlay = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'canPlayType');
+  HTMLMediaElement.prototype.canPlayType = () => 'maybe';
+  t.after(() => Object.defineProperty(HTMLMediaElement.prototype, 'canPlayType', canPlay));
+  const { chip, store } = mount(t, {
+    saved: { channels: [{ id: 'own', name: 'Own', sources: ['https://example.org/live/index.m3u8'] }], selected: null, muted: true },
+  });
+  assert.equal(store.channels[0].name, 'Own');
+  chip('Own').click();
+  await settle();
+  const video = () => screenBox().querySelector('video');
+  assert.ok(video());
+  video().click();
+  await settle();
+  assert.ok(screenBox().classList.contains('is-big'));
+  assert.equal(screenBox().parentElement, document.body);
+  video().click();
+  await settle();
+  assert.ok(!screenBox().classList.contains('is-big'));
+});
+
+test('collapsing, editing or stopping shrinks it, and it comes back small', async (t) => {
+  const { root, chip, chrome, token, button } = mount(t);
+  chip('CNN').click();
+  await settle();
+  sizeButton().click();
+  await settle();
+  chrome.publish(token, 'live-tv-panel', { collapsed: true });
+  await settle();
+  assert.equal(document.querySelector('.live-tv-screen.is-big'), null);
+  assert.equal(document.querySelector('iframe'), null, 'nothing left playing on the body');
+  chrome.publish(token, 'live-tv-panel', { collapsed: false });
+  await settle();
+  assert.ok(root().contains(screenBox()), 'back, and small');
+  sizeButton().click();
+  await settle();
+  root().querySelector('.live-tv-gear').click();
+  await settle();
+  assert.equal(document.querySelector('.live-tv-screen.is-big'), null);
+  assert.equal(document.querySelector('iframe'), null);
+  root().querySelector('.live-tv-gear').click();
+  await settle();
+  sizeButton().click();
+  await settle();
+  button('Stop').click();
+  await settle();
+  assert.equal(document.querySelector('.live-tv-screen'), null);
+  assert.equal(document.querySelector('iframe'), null);
+});
+
+test('an unmuted YouTube channel stays unmuted, and shows Loading, after a toggle', async (t) => {
+  const { chip, button, store } = mount(t);
+  chip('CNN').click();
+  await settle();
+  button('Unmute').click();
+  await settle();
+  assert.equal(store.muted, false);
+  sizeButton().click();
+  await settle();
+  const src = new URL(screenBox().querySelector('iframe').getAttribute('src'));
+  assert.equal(src.searchParams.get('mute'), '0', 'the reloaded frame starts with sound');
+  assert.match(document.querySelector('.live-tv-status').textContent, /Loading/);
+});
+
+test('Esc another feature already took leaves the picture large', async (t) => {
+  const { chip } = mount(t);
+  chip('CNN').click();
+  await settle();
+  sizeButton().click();
+  await settle();
+  const taken = (event) => event.key === 'Escape' && event.preventDefault();
+  document.body.addEventListener('keydown', taken);
+  t.after(() => document.body.removeEventListener('keydown', taken));
+  document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  await settle();
+  assert.ok(screenBox().classList.contains('is-big'));
+});
+
+test('clean view, recording, scene playback and Stories stop it, large or small', async (t) => {
+  const names = ['ui-clean-view', 'recording-mode', 'scene-playback-mode', 'stories-mode'];
+  t.after(() => document.body.classList.remove(...names));
+  for (const name of names) {
+    const { root, chip } = mount(t);
+    chip('CNN').click();
+    await settle();
+    sizeButton().click();
+    await settle();
+    document.body.classList.add(name);
+    await settle();
+    assert.equal(document.querySelector('iframe'), null, name);
+    assert.equal(document.querySelector('.live-tv-screen.is-big'), null, name);
+    document.body.classList.remove(name);
+    await settle();
+    assert.ok(root().querySelector('iframe'), `${name} over: it plays again, small`);
+  }
+});
