@@ -10,17 +10,19 @@ import {
 import {
   acquireAlpha,
   appendCornerBracket,
+  appendDetectionFrame,
   appendSnappedHalfBracket,
   appendTransitBracket,
   mixColorTowardWhite,
   paintDetectionBracket,
+  paintDetectionFrame,
   resolveTier,
   measureTrackLabel,
   nearFarScale,
   rectIntersectsAny,
 } from './detectionDraw.js';
 import { getKeyholeFadeTuning } from '../celestialRing.js';
-import { keyholeFadeAlpha, keyholeFadeAlphaAt } from '../keyholeFade.js';
+import { keyholeFadeAlphaAt } from '../keyholeFade.js';
 import {
   getOverlayProjectedAnchor,
   getQueuedOverlayEntryAlpha,
@@ -34,7 +36,7 @@ import {
   DETECTION_THEME_MAP,
   SKY_PLATE_SCALE,
 } from '../overlays/worldOverlayTokens.js';
-import { skyBackdropFactor } from './iconOrientation.js';
+import { skyBackdropFactorInto } from './iconOrientation.js';
 import { openingPlaying, subscribeOpeningState } from '../app/openingState.js';
 import { paintDetectionCallout } from '../overlays/worldOverlayDraw.js';
 import { LabelArbiter, SpatialHash } from './labelArbiter.js';
@@ -67,6 +69,7 @@ import {
   OUT_HALF_WIDTH,
   PARAM_HORIZON_CULLS,
   PARAM_TAKE_FIRST,
+  DetectionColumns,
   PackedDetectionColumns,
   SIZE_FIXED,
   SIZE_STRIDE,
@@ -297,6 +300,7 @@ const ECHO_ALPHA_STEPS = 8;
 const BRACKET_SHAPE_CORNER = 0;
 const BRACKET_SHAPE_TRANSIT = 1;
 const BRACKET_SHAPE_HALF = 2;
+const BRACKET_SHAPE_FRAME = 3;
 /** Explicit 3D altitude strata for back-to-front Z-layering & orbital fly-over compositing. */
 const STRATUM_SURFACE = 0;
 const STRATUM_MARITIME = 1;
@@ -454,8 +458,12 @@ let _initLayers = [];
 let _managedLayers = [];
 /** @type {Set<string>} Layer ids ever reconciled via a manager Map snapshot */
 const _everManagedIds = new Set();
-/** @type {Set<object>} Layer modules ever reconciled via a manager Map snapshot */
-const _everManagedMods = new Set();
+/**
+ * Layer modules ever reconciled via a manager Map snapshot: held weakly, so
+ * a module replaced or taken away (and what its closures hold) goes.
+ * @type {WeakSet<object>}
+ */
+let _everManagedMods = new WeakSet();
 /** @type {number} Monotonic frame counter for frame-skip gating and scanline animation */
 let _frameCount = 0;
 /** @type {number} Wall-clock ms spent in the last _drawOverlay call (used for adaptive throttling) */
@@ -627,7 +635,14 @@ let _orbitalScreenX = new Float64Array(64);
 let _orbitalScreenY = new Float64Array(64);
 let _orbitalScreenR = new Float32Array(64);
 let _orbitalScreenCount = 0;
-function _recordOrbitalScreen(sx, sy, r) {
+// `_recordOrbitalScreen`'s numbers (x, y, radius), written by its caller
+// just before the call: passed as numbers they would be boxed.
+const _orbitalArgs = new Float64Array(3);
+
+function _recordOrbitalScreen() {
+  const sx = _orbitalArgs[0];
+  const sy = _orbitalArgs[1];
+  const r = _orbitalArgs[2];
   const idx = _orbitalScreenCount++;
   if (_orbitalScreenX.length < _orbitalScreenCount) {
     let cap = _orbitalScreenX.length * 2;
@@ -658,6 +673,118 @@ let _airRectCount = 0;
 const _airCheckRect = new Rect();
 const _airCheckObj = { position: null };
 
+/**
+ * Dedicated viewport-clipped flat buffer of visible aircraft sprite footprints
+ * populated on every solve and non-solve paint (including viewport-entry
+ * aircraft between solves) so unselected vessel callouts yield cleanly to
+ * aircraft without altering flight grouping or allocating spatial-hash cells.
+ */
+let _vesselAirLeft = new Float64Array(128);
+let _vesselAirTop = new Float64Array(128);
+let _vesselAirRight = new Float64Array(128);
+let _vesselAirBottom = new Float64Array(128);
+let _vesselAirCount = 0;
+const _vesselAirArgs = new Float64Array(6);
+
+function _recordVesselAir() {
+  const sx = _vesselAirArgs[0];
+  const sy = _vesselAirArgs[1];
+  const hw = _vesselAirArgs[2];
+  const hh = _vesselAirArgs[3];
+  const width = _vesselAirArgs[4];
+  const height = _vesselAirArgs[5];
+  const left = sx - hw;
+  const top = sy - hh;
+  const right = sx + hw;
+  const bottom = sy + hh;
+  if (right <= 0 || bottom <= 0 || left >= width || top >= height) return;
+  const cLeft = left < 0 ? 0 : left;
+  const cTop = top < 0 ? 0 : top;
+  const cRight = right > width ? width : right;
+  const cBottom = bottom > height ? height : bottom;
+  const idx = _vesselAirCount++;
+  if (_vesselAirLeft.length < _vesselAirCount) {
+    let cap = _vesselAirLeft.length * 2;
+    while (cap < _vesselAirCount) cap *= 2;
+    const nl = new Float64Array(cap);
+    const nt = new Float64Array(cap);
+    const nr = new Float64Array(cap);
+    const nb = new Float64Array(cap);
+    nl.set(_vesselAirLeft);
+    nt.set(_vesselAirTop);
+    nr.set(_vesselAirRight);
+    nb.set(_vesselAirBottom);
+    _vesselAirLeft = nl;
+    _vesselAirTop = nt;
+    _vesselAirRight = nr;
+    _vesselAirBottom = nb;
+  }
+  _vesselAirLeft[idx] = cLeft;
+  _vesselAirTop[idx] = cTop;
+  _vesselAirRight[idx] = cRight;
+  _vesselAirBottom[idx] = cBottom;
+}
+
+function _recordPipLodVesselAir(
+  cols,
+  slot,
+  layerId,
+  sourceId,
+  occluder,
+  viewProjection,
+  camPos,
+  width,
+  height,
+  spotlightActive,
+) {
+  if (
+    _detectionSpotlightHidden(
+      spotlightActive,
+      false,
+      layerId,
+      sourceId,
+      spotlightActive ? _spotRecord(cols, slot) : null,
+    ) ||
+    !_rowAboveHorizon(occluder, cols, slot, 'AIR', null)
+  ) {
+    return;
+  }
+  const screen = _projectRowAt(cols, slot, viewProjection, width, height);
+  if (!screen || !_insideSensorAperture(screen.x, screen.y, width, height)) {
+    return;
+  }
+  _rowBaseHalfExtents(cols, slot, 'AIR', camPos, false, _extentScratch);
+  const pw = _extentScratch.halfW;
+  const ph = _extentScratch.halfH;
+  if (
+    screen.x >= -pw &&
+    screen.x <= width + pw &&
+    screen.y >= -ph &&
+    screen.y <= height + ph
+  ) {
+    _vesselAirArgs[0] = screen.x;
+    _vesselAirArgs[1] = screen.y;
+    _vesselAirArgs[2] = Math.max(6.5, pw);
+    _vesselAirArgs[3] = Math.max(6.5, ph);
+    _vesselAirArgs[4] = width;
+    _vesselAirArgs[5] = height;
+    _recordVesselAir();
+  }
+}
+
+function _rectHitsVesselAir(rect, pad) {
+  const rLeft = rect.x - pad;
+  const rTop = rect.y - pad;
+  const rRight = rect.x + rect.w + pad;
+  const rBottom = rect.y + rect.h + pad;
+  for (let i = 0; i < _vesselAirCount; i++) {
+    if (_vesselAirRight[i] <= rLeft || _vesselAirLeft[i] >= rRight) continue;
+    if (_vesselAirBottom[i] <= rTop || _vesselAirTop[i] >= rBottom) continue;
+    return true;
+  }
+  return false;
+}
+
 /** Pooled live aircraft refs from the latest solve for 60 fps non-solve reprojection. */
 const _airCacheLayerIds = [];
 const _airCacheSourceIds = [];
@@ -665,6 +792,13 @@ const _airCachePositions = [];
 // A source row's columns and slot, read where the row is when the cache is.
 const _airCacheCols = [];
 const _airCacheSlots = [];
+// And the layer module it was collected from (`_rowMod`).
+const _airCacheMods = [];
+// The cache's runs of one layer module, as the rows' (`_spanIds`).
+const _airSpanIds = [];
+const _airSpanMods = [];
+let _airSpanEnds = new Int32Array(32);
+let _airSpanCount = 0;
 // And its slot's generation then (`DetectionColumns.gen`): a slot let go and
 // taken again since, by any id, is passed over until the next solve.
 let _airCacheGens = new Uint32Array(128);
@@ -716,16 +850,35 @@ function _recordAirScreen() {
 // passed as a number it would be boxed.
 const _airCacheArgs = new Float64Array(1);
 
-/** `_recordAirCache` of a row: a packed object's position, or its slot. */
-function _recordAirCacheRow(layerId, sourceId, cols, slot) {
-  if (cols.packed) {
+/**
+ * `_recordAirCache` of row `row`: a packed object's position, or its slot.
+ */
+function _recordAirCacheRow(layerId, sourceId, cols, slot, row) {
+  if (cols.packed)
     _recordAirCache(layerId, sourceId, cols.records[slot].position);
-    return;
+  else {
+    _recordAirCache(layerId, sourceId, null);
+    _airCacheCols[_airCacheCount - 1] = cols;
+    _airCacheSlots[_airCacheCount - 1] = slot;
+    _airCacheGens[_airCacheCount - 1] = cols.gen[slot];
   }
-  _recordAirCache(layerId, sourceId, null);
-  _airCacheCols[_airCacheCount - 1] = cols;
-  _airCacheSlots[_airCacheCount - 1] = slot;
-  _airCacheGens[_airCacheCount - 1] = cols.gen[slot];
+  const mod = _rowMod[row];
+  _airCacheMods[_airCacheCount - 1] = mod;
+  if (
+    _airSpanCount === 0 ||
+    _airSpanIds[_airSpanCount - 1] !== layerId ||
+    _airSpanMods[_airSpanCount - 1] !== mod
+  ) {
+    if (_airSpanCount >= _airSpanEnds.length) {
+      const ends = new Int32Array(_airSpanEnds.length * 2);
+      ends.set(_airSpanEnds);
+      _airSpanEnds = ends;
+    }
+    _airSpanIds[_airSpanCount] = layerId;
+    _airSpanMods[_airSpanCount] = mod;
+    _airSpanCount++;
+  }
+  _airSpanEnds[_airSpanCount - 1] = _airCacheCount;
 }
 
 function _recordAirCache(layerId, sourceId, pos) {
@@ -745,6 +898,7 @@ function _recordAirCache(layerId, sourceId, pos) {
   _airCacheSourceIds[idx] = sourceId;
   _airCachePositions[idx] = pos;
   _airCacheCols[idx] = null;
+  _airCacheMods[idx] = null;
   _airCacheRadii[idx] = r;
 }
 
@@ -996,6 +1150,22 @@ const _surfaceSuppressedKeys = new Set();
 // `_collectDetectableObjects` and `_collectNonSolveDetectableObjects`.
 const _rowCols = [];
 const _rowLayer = [];
+/**
+ * Each row's layer module (a registered entry's `_module`, else the entry):
+ * a layer replaced by another module under its id is told apart by it.
+ */
+const _rowMod = [];
+/** The module of the layer a collection is collecting (`_rowMod`). */
+let _collectingMod = null;
+/**
+ * The rows' runs, one a layer collected (rows are collected a layer at a
+ * time): its id, its module and the row after its last, so a layer
+ * switched off is found by its run, not row by row.
+ */
+const _spanIds = [];
+const _spanMods = [];
+let _spanEnds = new Int32Array(32);
+let _spanCount = 0;
 let _rowSlot = new Int32Array(256);
 /**
  * Each row's slot generation when it was collected (`DetectionColumns.gen`):
@@ -1009,8 +1179,11 @@ let _rowCount = 0;
 /** The horizon a paint's collection leaves contacts out past, or null. */
 let _collectOccluder = null;
 const _collectPos = new Vec3();
-/** Each layer's packed columns, kept between paints. */
-const _packedByLayer = new Map();
+/**
+ * Each layer's packed columns, kept between paints, by its module (two
+ * layers under one id each pack into their own).
+ */
+const _packedByMod = new Map();
 /** Reads a source's slots: where each is, and its bracket. */
 const _rowReader = new DetectionRowReader();
 /** The viewer detection paints over (the camera icons are sized against). */
@@ -1032,6 +1205,22 @@ function _pushRow(cols, slot, layerId) {
   }
   _rowCols[_rowCount] = cols;
   _rowLayer[_rowCount] = layerId;
+  _rowMod[_rowCount] = _collectingMod;
+  if (
+    _spanCount === 0 ||
+    _spanIds[_spanCount - 1] !== layerId ||
+    _spanMods[_spanCount - 1] !== _collectingMod
+  ) {
+    if (_spanCount >= _spanEnds.length) {
+      const ends = new Int32Array(_spanEnds.length * 2);
+      ends.set(_spanEnds);
+      _spanEnds = ends;
+    }
+    _spanIds[_spanCount] = layerId;
+    _spanMods[_spanCount] = _collectingMod;
+    _spanCount++;
+  }
+  _spanEnds[_spanCount - 1] = _rowCount + 1;
   _rowSlot[_rowCount] = slot;
   _rowGen[_rowCount] = cols.gen[slot];
   _rowCount++;
@@ -1042,20 +1231,157 @@ function _releaseRows() {
   for (let i = 0; i < _rowCount; i++) {
     _rowCols[i] = undefined;
     _rowLayer[i] = undefined;
+    _rowMod[i] = undefined;
   }
   _rowCount = 0;
-  for (const packed of _packedByLayer.values()) {
+  for (let s = 0; s < _spanCount; s++) {
+    _spanIds[s] = undefined;
+    _spanMods[s] = undefined;
+  }
+  _spanCount = 0;
+  // The ranges of the last collection too: a collection that makes none
+  // (`_collectNonSolveDetectableObjects`) would leave them holding the
+  // layers and columns of the one before.
+  for (let r = 0; r < _collectedRanges.length; r++) {
+    const range = _collectedRanges[r];
+    range.layer = null;
+    range.cols = null;
+    range.query = null;
+  }
+  for (const packed of _packedByMod.values()) {
     packed.begin();
     packed.trim();
   }
 }
 
-/** A layer's packed columns, started afresh for a collection. */
-function _packedFor(layerId) {
-  let packed = _packedByLayer.get(layerId);
+/**
+ * The columns an off layer's kept rows are pointed at: none of its slots
+ * holds a contact. A paint that reads the last collection again passes over
+ * an off layer's rows before it reads them (`_collectedRanges`).
+ */
+const _OFF_COLUMNS = new DetectionColumns();
+/** The layer an off layer's kept range is given: switched off. */
+const _OFF_LAYER = Object.freeze({
+  id: undefined,
+  _record: Object.freeze({ enabled: false }),
+});
+
+/**
+ * Whether `layerId` is registered and not switched off: given `mod`, that
+ * module under it (one replaced by another under its id is not; two layers
+ * on under one id are each judged by their own), else its first.
+ */
+function _layerOn(layerId, mod = undefined) {
+  for (let l = 0; l < _layers.length; l++) {
+    const layer = _layers[l];
+    if (layer.id !== layerId) continue;
+    if (mod !== undefined && (layer._module ?? layer) !== mod) continue;
+    return layer._record?.enabled !== false;
+  }
+  return false;
+}
+
+/** The empty air cache: its last solve's columns and positions let go. */
+function _clearAirCache() {
+  for (let i = 0; i < _airCacheCount; i++) {
+    _airCachePositions[i] = null;
+    _airCacheCols[i] = null;
+    _airCacheMods[i] = null;
+  }
+  _airCacheCount = 0;
+  for (let s = 0; s < _airSpanCount; s++) {
+    _airSpanIds[s] = undefined;
+    _airSpanMods[s] = undefined;
+  }
+  _airSpanCount = 0;
+}
+
+/**
+ * Let go at once of what the last collection kept of a layer switched off,
+ * no longer registered or replaced by another module under its id: its
+ * rows (pointed at `_OFF_COLUMNS`), its range, its cached aircraft and its
+ * packed objects (the columns themselves dropped once it is gone). A paint
+ * passes over such a layer's rows, so nothing drawn changes; the next
+ * collection leaves it out (or collects its new module).
+ */
+function _dropOffLayers() {
+  // The rows, a run (a layer's) at a time: a layer still on costs one
+  // lookup, whatever its rows.
+  let dropped = false;
+  let start = 0;
+  for (let s = 0; s < _spanCount; s++) {
+    const end = _spanEnds[s];
+    const mod = _spanMods[s];
+    if (mod === undefined || _layerOn(_spanIds[s], mod ?? undefined)) {
+      start = end;
+      continue;
+    }
+    for (let i = start; i < end; i++) {
+      const cols = _rowCols[i];
+      // A replaced layer's packed objects let go with its rows: its slots
+      // only (another layer on under its id may hold the others).
+      if (cols.packed) {
+        cols.records[_rowSlot[i]] = undefined;
+        cols.sourceIds[_rowSlot[i]] = undefined;
+      }
+      _rowCols[i] = _OFF_COLUMNS;
+      _rowMod[i] = undefined;
+    }
+    _spanMods[s] = undefined;
+    dropped = true;
+    start = end;
+  }
+  for (let r = 0; r < _collectedRanges.length; r++) {
+    const range = _collectedRanges[r];
+    if (range.layer === null || range.layer === _OFF_LAYER) continue;
+    if (_layerOn(range.layer.id, range.layer._module ?? range.layer)) continue;
+    range.layer = _OFF_LAYER;
+    range.cols = _OFF_COLUMNS;
+    dropped = true;
+  }
+  // The cached aircraft, likewise a run at a time.
+  start = 0;
+  for (let s = 0; s < _airSpanCount; s++) {
+    const end = _airSpanEnds[s];
+    const mod = _airSpanMods[s];
+    if (mod === undefined || _layerOn(_airSpanIds[s], mod ?? undefined)) {
+      start = end;
+      continue;
+    }
+    for (let i = start; i < end; i++) {
+      _airCachePositions[i] = null;
+      _airCacheCols[i] = null;
+      _airCacheMods[i] = null;
+    }
+    _airSpanMods[s] = undefined;
+    dropped = true;
+    start = end;
+  }
+  for (const [mod, packed] of _packedByMod) {
+    const layer = _layerOfMod(mod);
+    if (layer !== null && layer._record?.enabled !== false) continue;
+    packed.begin();
+    packed.trim();
+    if (layer === null) _packedByMod.delete(mod);
+  }
+  // What the last collection kept is no longer whole: the next paint
+  // solves and collects afresh, as a layer switched on or off makes it.
+  if (dropped) _labelSolveDirty = true;
+}
+
+/** The registered layer of module `mod`, or null. */
+function _layerOfMod(mod) {
+  for (let l = 0; l < _layers.length; l++)
+    if ((_layers[l]._module ?? _layers[l]) === mod) return _layers[l];
+  return null;
+}
+
+/** A layer module's packed columns, started afresh for a collection. */
+function _packedFor(mod) {
+  let packed = _packedByMod.get(mod);
   if (packed === undefined) {
     packed = new PackedDetectionColumns();
-    _packedByLayer.set(layerId, packed);
+    _packedByMod.set(mod, packed);
   }
   packed.begin();
   return packed;
@@ -1096,6 +1422,8 @@ function _collectSourceSlot(source, slot, layerId) {
     _rowCount = r;
     _rowCols[r] = undefined;
     _rowLayer[r] = undefined;
+    _rowMod[r] = undefined;
+    _spanEnds[_spanCount - 1] = r;
     return false;
   }
   return true;
@@ -1103,6 +1431,8 @@ function _collectSourceSlot(source, slot, layerId) {
 
 /** The point `_liftedVisible` judges. */
 const _horizonXYZ = new Float64Array(3);
+/** A kept glyph's point, as the paint's horizon tests it. */
+const _airTestXYZ = new Float64Array(3);
 
 /**
  * Whether the point in `_candXYZ` is on this side of the horizon, lifted as
@@ -1110,6 +1440,7 @@ const _horizonXYZ = new Float64Array(3);
  */
 function _liftedVisible(source, occluder) {
   _rowReader.horizonPoint(source, _candXYZ, _horizonXYZ);
+  if (_takeRowHorizon(occluder)) return !_rowHorizonHides(_horizonXYZ);
   if (typeof occluder.isPointVisibleAt === 'function')
     return occluder.isPointVisibleAt(_horizonXYZ);
   _collectPos.x = _horizonXYZ[0];
@@ -1257,10 +1588,17 @@ function _fillRecord(rec, cols, slot) {
 
 /** Write the row read (`_candXYZ`) into a record's point and numbers. */
 function _placeRecord(point, xyz) {
-  xyz.set(_candXYZ);
-  point.x = xyz[0];
-  point.y = xyz[1];
-  point.z = xyz[2];
+  // Number by number: `set`, a call into the engine's builtin, cost more
+  // than the three copies (a row is placed many times a paint).
+  const x = _candXYZ[0];
+  const y = _candXYZ[1];
+  const z = _candXYZ[2];
+  xyz[0] = x;
+  xyz[1] = y;
+  xyz[2] = z;
+  point.x = x;
+  point.y = y;
+  point.z = z;
 }
 
 /**
@@ -1347,6 +1685,47 @@ const _allGlyphQuery = {
 const _selectedIdentities = new Map();
 const _renderIdentities = new Map();
 const _candidateMap = new Map();
+/**
+ * This paint's candidates are those in `_candidateMap` with its stamp
+ * (`_candStamp`): the map is not cleared each paint (a Map cleared is made
+ * anew, and grows again as it fills); those of an earlier paint are let go
+ * before the map is read (`_dropStaleCandidates`).
+ */
+let _candidateStamp = 1;
+
+/** Whether `key` is one of this paint's candidates. */
+function _isCurrentCandidate(key) {
+  const cand = _candidateMap.get(key);
+  // Its own (a candidate let go is taken again under another key).
+  return (
+    cand !== undefined &&
+    cand._candStamp === _candidateStamp &&
+    cand.key === key
+  );
+}
+
+/** `cand` among this paint's candidates. */
+function _addCandidate(cand) {
+  cand._candStamp = _candidateStamp;
+  if (_candidateMap.get(cand.key) !== cand) _candidateMap.set(cand.key, cand);
+}
+
+const _staleCandidateKeys = [];
+let _staleCandidateCount = 0;
+function _noteStaleCandidate(cand, key) {
+  if (cand._candStamp !== _candidateStamp || cand.key !== key)
+    _staleCandidateKeys[_staleCandidateCount++] = key;
+}
+
+/** Let go of the candidates of earlier paints (none in steady frames). */
+function _dropStaleCandidates() {
+  _staleCandidateCount = 0;
+  _candidateMap.forEach(_noteStaleCandidate);
+  for (let i = 0; i < _staleCandidateCount; i++) {
+    _candidateMap.delete(_staleCandidateKeys[i]);
+    _staleCandidateKeys[i] = undefined;
+  }
+}
 const _candidateCache = new Map();
 const _candidateFreeList = [];
 const _renderEntries = [];
@@ -1442,7 +1821,94 @@ const _layerLimitsMap = new Map();
 let _lastFlightSubordination = -1;
 const _demandByLayer = new Map();
 const _boxLayerIds = [];
+/**
+ * The layers a solve's sweep met, counted as it meets them: `_boxLayerIds`
+ * is written by index and its length set only when the count changes (an
+ * array cleared by its length gives its store back, and is made again).
+ */
+let _boxLayerCount = 0;
 const _boxLayerIdxById = new Map();
+/**
+ * Each layer a solve has met, kept between solves (the maps above are not
+ * cleared each solve: a Map cleared is made anew, and grows again): by its
+ * slot (`_boxLayerIdxById`'s value), the solve that last met it
+ * (`_layerSolveStamp`, `_layerSweepStamp` this one) and its index in that
+ * solve (`_layerSolveIdx`).
+ */
+let _layerSolveStamp = new Uint32Array(16);
+let _layerSolveIdx = new Int32Array(16);
+let _layerSlotCount = 0;
+let _layerSweepStamp = 0;
+
+/** Start the solves' layer stamp at `stamp` (tests: its wrap past 2^32 − 1). */
+export function _setLayerSweepStampForTest(stamp) {
+  _layerSweepStamp = stamp;
+}
+/** Each of the solve's layers' weight and demand, by its index. */
+let _boxLayerWeight = new Float64Array(16);
+let _boxLayerDemand = new Float64Array(16);
+/**
+ * The solve's label cohort by layer, in the order its layers first had a
+ * candidate: their indices (`_cohortLayerOrder`, `_cohortLayerCount` of
+ * them) and each one's count (`_cohortByLayerIdx`).
+ */
+let _cohortByLayerIdx = new Int32Array(16);
+let _cohortLayerOrder = new Int32Array(16);
+let _cohortLayerCount = 0;
+/** The stale layers `_dropStaleLayers` deletes from the maps. */
+const _staleLayerIds = [];
+let _staleLayerCount = 0;
+function _noteStaleLayer(_value, layerId) {
+  const slot = _boxLayerIdxById.get(layerId);
+  if (slot === undefined || _layerSolveStamp[slot] !== _layerSweepStamp)
+    _staleLayerIds[_staleLayerCount++] = layerId;
+}
+
+/**
+ * Let go of the layers this solve did not meet from the demand the label
+ * arbiter reads (none where the solve's layers are those of the last).
+ */
+function _dropStaleLayers() {
+  _staleLayerCount = 0;
+  _demandByLayer.forEach(_noteStaleLayer);
+  for (let i = 0; i < _staleLayerCount; i++) {
+    _demandByLayer.delete(_staleLayerIds[i]);
+    _staleLayerIds[i] = undefined;
+  }
+}
+
+/** A layer's slot (`_boxLayerIdxById`), made the first time it is met. */
+function _layerSlot(layerId) {
+  let slot = _boxLayerIdxById.get(layerId);
+  if (slot !== undefined) return slot;
+  slot = _layerSlotCount++;
+  if (slot >= _layerSolveStamp.length) {
+    const stamps = new Uint32Array(_layerSolveStamp.length * 2);
+    stamps.set(_layerSolveStamp);
+    _layerSolveStamp = stamps;
+    const idx = new Int32Array(_layerSolveIdx.length * 2);
+    idx.set(_layerSolveIdx);
+    _layerSolveIdx = idx;
+  }
+  _boxLayerIdxById.set(layerId, slot);
+  return slot;
+}
+
+/** Room for `n` layers in a solve's arrays by layer index. */
+function _ensureLayerArrays(n) {
+  if (_boxLayerWeight.length >= n) return;
+  let cap = _boxLayerWeight.length;
+  while (cap < n) cap *= 2;
+  const grow = (a, Type) => {
+    const next = new Type(cap);
+    next.set(a);
+    return next;
+  };
+  _boxLayerWeight = grow(_boxLayerWeight, Float64Array);
+  _boxLayerDemand = grow(_boxLayerDemand, Float64Array);
+  _cohortByLayerIdx = grow(_cohortByLayerIdx, Int32Array);
+  _cohortLayerOrder = grow(_cohortLayerOrder, Int32Array);
+}
 /** Pooled flat 2D spatial grid for physical bracket-rect clearance (zero Map lookups / GC). */
 let _boxSelectedIndices = new Int32Array(512);
 let _boxStateGeneration = 1;
@@ -1450,11 +1916,37 @@ let _cooldownRetryTimer = null;
 let _cooldownRetryAt = Number.POSITIVE_INFINITY;
 let _labelCellStamp = 0;
 const _solveCandidates = [];
+/** `_labelArbiter.solve`'s options, kept and written each solve. */
+const _labelSolveOptions = {
+  capacity: 0,
+  strategy: '',
+  layerWeights: null,
+  limitsByLayer: undefined,
+  demandByLayer: null,
+  now: 0.5,
+  preserveIncumbents: true,
+  spread: 'radial',
+  incumbentOverlap: 'yield',
+  checkLeaders: true,
+  freezeCorners: false,
+  onReject: markRelease,
+  retainAcrossQuotas: false,
+  holdAllIncumbents: false,
+  holdOnMotionConflict: false,
+  maxNewAdmissions: 0,
+  staggerStepMs: 0,
+  staggerCapMs: 0,
+};
+/** `_labelArbiter.liveIdentities`' options after a solve, kept. */
+const _liveIdentityOptions = { includeFading: true, now: 0.5 };
 const _boxesByLayerCounts = new Map();
-const _cohortByLayerCounts = new Map();
 
 let _surfaceDepthFallbackReported = false;
-let _lastLabelSolveAt = 0;
+/**
+ * When the last label solve ran (ms), in an array: a module variable set to
+ * a fraction is boxed each time, and it is set every solve.
+ */
+const _lastLabelSolve = new Float64Array(1);
 let _labelSolveDirty = true;
 let _lastDiagnostics = null;
 let _lastSolveSnapshot = {
@@ -1462,6 +1954,33 @@ let _lastSolveSnapshot = {
   cohortByLayer: {},
   cohortCount: 0,
 };
+/**
+ * The last solve's numbers, kept in one object (`_lastSolveSnapshot` once a
+ * solve has run): its demand and cohort by layer are the maps the solve
+ * left (`_boxLayerDemand`, `_cohortByLayerIdx`, changed only by a solve),
+ * made into objects where diagnostics read them (`_snapshotByLayer`).
+ */
+const _solveSnapshot = {
+  altitude: 0.5,
+  demandByLayer: null,
+  cohortByLayer: null,
+  cohortCount: 0,
+};
+
+/** The snapshot's demand or cohort by layer, as an object. */
+function _snapshotByLayer(field) {
+  if (_lastSolveSnapshot !== _solveSnapshot) return _lastSolveSnapshot[field];
+  const out = {};
+  if (field === 'demandByLayer')
+    for (let l = 0; l < _boxLayerIds.length; l++)
+      out[_boxLayerIds[l]] = _boxLayerDemand[l];
+  else
+    for (let k = 0; k < _cohortLayerCount; k++) {
+      const l = _cohortLayerOrder[k];
+      out[_boxLayerIds[l]] = _cohortByLayerIdx[l];
+    }
+  return out;
+}
 let _hostLayoutRevision = -1;
 /** @type {boolean} Whether overlay rendering is temporarily suspended */
 let _suspended = false;
@@ -1569,11 +2088,16 @@ function _clearBoxStates() {
   _airScreenCount = 0;
   _airRectCount = 0;
   _airScreenHash.clear();
+  _vesselAirCount = 0;
   _airCacheCount = 0;
   _airCacheLayerIds.length = 0;
   _airCacheSourceIds.length = 0;
   _airCachePositions.length = 0;
   _airCacheCols.length = 0;
+  _airCacheMods.length = 0;
+  _airSpanIds.length = 0;
+  _airSpanMods.length = 0;
+  _airSpanCount = 0;
   _airCheckObj.position = null;
   _paintedCallouts.clear();
   _calloutPool.length = 0;
@@ -1607,12 +2131,22 @@ function _retireBoxState(state, bySource = null) {
 
 function _releaseSweepRefs() {
   _releasePaintRows();
-  _sweepObj.length = 0;
-  _sweepColor.length = 0;
-  _sweepSourceId.length = 0;
-  _sweepBoxState.length = 0;
-  _solveCandidates.length = 0;
+  // Each entry the last solve wrote let go, the arrays kept: an array
+  // cleared by its length gives its store back, and the next solve makes
+  // it again.
+  for (let i = 0; i < _sweepUsed; i++) {
+    _sweepObj[i] = undefined;
+    _sweepColor[i] = undefined;
+    _sweepSourceId[i] = undefined;
+    _sweepBoxState[i] = undefined;
+  }
+  _sweepUsed = 0;
+  for (let i = 0; i < _solveCandidates.length; i++)
+    _solveCandidates[i] = undefined;
 }
+
+/** The sweep's entries the last solve wrote (`_releaseSweepRefs`). */
+let _sweepUsed = 0;
 
 function _lookupBoxState(obj, layerId, sourceId) {
   const cached = obj._boxState;
@@ -1631,6 +2165,137 @@ function _lookupBoxState(obj, layerId, sourceId) {
   const state = bySource.get(sourceId) || null;
   if (state) obj._boxState = state;
   return state;
+}
+
+/**
+ * A source's slots whose ids a sweep reads in a set or a map by id (its
+ * layer's box states, its live labels), marked for that sweep: a row reads
+ * its slot, not the set by its id (looking up each of every row by id,
+ * most of them in none, cost the sweep more than the rest of its tests on
+ * such a row). Kept with the source, its arrays grown.
+ */
+class SlotMarks {
+  constructor() {
+    /** The sweep (`_slotMarkSweep`) each slot was marked in. */
+    this.sweep = new Uint32Array(0);
+    /** Each marked slot's value: its state (a map's), or true (a set's). */
+    this.value = [];
+    /** The slots marked, to let their values go at the next marking. */
+    this.marked = new Int32Array(0);
+    this.markedCount = 0;
+    /** The sweep and the map or set marked from last. */
+    this.at = 0;
+    this.of = null;
+  }
+}
+
+/** A source's marks: of its layer's box states, and of its live labels. */
+class SourceMarks {
+  constructor() {
+    this.boxes = new SlotMarks();
+    this.labels = new SlotMarks();
+  }
+}
+
+/** Each source's marks (`_slotMarks`), by its columns. */
+let _sourceMarksByCols = new WeakMap();
+/** The sweep the marks are for, counted: a slot of another is not marked. */
+let _slotMarkSweep = 0;
+
+/** A new sweep: no slot marked for it yet. */
+function _beginSlotMarks() {
+  _slotMarkSweep = (_slotMarkSweep + 1) >>> 0;
+  if (_slotMarkSweep === 0) {
+    // Past 2^32 − 1 it starts again at 1, every source's marks dropped.
+    _sourceMarksByCols = new WeakMap();
+    _slotMarkSweep = 1;
+  }
+}
+
+/**
+ * Source `cols`' marks of the ids in `ids` (a map's keys, each slot given
+ * its value, or a set's, each given true) this sweep: `labels` picks which
+ * of its two. Null when its rows are to be looked up by id: packed columns
+ * (slots by call, not by contact), or an id not where the source says.
+ * Neither a set nor a map is added to during a sweep; what one lets go of
+ * after its slots were marked, the caller tests (`_markedBoxState`).
+ */
+function _slotMarks(cols, ids, labels) {
+  if (cols.packed) return null;
+  let source = _sourceMarksByCols.get(cols);
+  if (source === undefined) {
+    source = new SourceMarks();
+    _sourceMarksByCols.set(cols, source);
+  }
+  const marks = labels ? source.labels : source.boxes;
+  if (marks.at === _slotMarkSweep && marks.of === ids) return marks;
+  const value = marks.value;
+  for (let k = 0; k < marks.markedCount; k++) {
+    const slot = marks.marked[k];
+    value[slot] = null;
+    marks.sweep[slot] = 0;
+  }
+  marks.markedCount = 0;
+  marks.at = 0;
+  marks.of = null;
+  if (marks.sweep.length < cols.capacity) {
+    const sweep = new Uint32Array(cols.capacity);
+    sweep.set(marks.sweep);
+    marks.sweep = sweep;
+  }
+  if (marks.marked.length < ids.size)
+    marks.marked = new Int32Array(ids.size * 2);
+  _marking.cols = cols;
+  _marking.marks = marks;
+  _marking.labels = labels;
+  _marking.lost = false;
+  // A callback of the module's: iterating by entries makes an array each.
+  ids.forEach(_markSlotOf);
+  const lost = _marking.lost;
+  _marking.cols = null;
+  _marking.marks = null;
+  if (lost) return null;
+  marks.at = _slotMarkSweep;
+  marks.of = ids;
+  return marks;
+}
+
+/** What `_markSlotOf` marks into: a source's columns and their marks. */
+const _marking = { cols: null, marks: null, labels: false, lost: false };
+
+/** Mark the slot of `id` (a map's key with its `value`, or a set's). */
+function _markSlotOf(value, id) {
+  if (_marking.lost) return;
+  const cols = _marking.cols;
+  const marks = _marking.marks;
+  const slot = cols.slotOf(id);
+  if (slot < 0) return;
+  if (cols.ids[slot] !== id) {
+    _marking.lost = true;
+    return;
+  }
+  marks.sweep[slot] = _slotMarkSweep;
+  marks.value[slot] = _marking.labels ? true : value;
+  marks.marked[marks.markedCount++] = slot;
+}
+
+/**
+ * The state box marks hold for a source row (`slot`, its `sourceId`), as
+ * its layer's states by id give it this sweep: undefined when none.
+ */
+function _markedBoxState(marks, slot, layerId, sourceId) {
+  if (marks.sweep[slot] !== _slotMarkSweep) return undefined;
+  const state = marks.value[slot];
+  return state.active &&
+    state.sourceId === sourceId &&
+    state.layerId === layerId
+    ? state
+    : undefined;
+}
+
+/** Whether label marks hold a source row's id this sweep. */
+function _markedLabel(marks, slot) {
+  return marks.sweep[slot] === _slotMarkSweep;
 }
 
 function _acquireBoxState(layerId, sourceId) {
@@ -1790,6 +2455,7 @@ export function initDetection(viewer, layers, onModeChange, runNavigation) {
   _releaseKeptPaintState();
   _initLayers = Array.isArray(layers) ? layers.slice() : [];
   _rebuildActiveLayers();
+  _dropOffLayers();
   _onModeChange = onModeChange;
   _recentReleases.length = _evictions.length = 0;
   for (const reason in _evictionCounts) _evictionCounts[reason] = 0;
@@ -2063,6 +2729,7 @@ export function registerDetectionLayers(layers) {
 
     _managedLayers = nextManaged;
     _rebuildActiveLayers();
+    _dropOffLayers();
     if (changed) {
       _labelSolveDirty = true;
       _hostLane?.requestPaint();
@@ -2071,6 +2738,8 @@ export function registerDetectionLayers(layers) {
   }
 
   let added = 0;
+  // A module taken from another id (`modIndex`), whatever comes of it.
+  let moved = false;
   for (const raw of entries) {
     let explicitId;
     let mod;
@@ -2085,20 +2754,22 @@ export function registerDetectionLayers(layers) {
     if (!_isDetectableModule(mod)) continue;
     const resolvedId = explicitId || mod.id;
     let matchedIndex = -1;
-    let sameMod = false;
+    let modIndex = -1;
     for (let i = 0; i < _managedLayers.length; i++) {
       const existing = _managedLayers[i];
-      const existingMod = existing._module ?? existing;
-      if (existingMod === mod) {
-        sameMod = true;
-        break;
-      }
-      if (resolvedId && existing.id === resolvedId) {
+      if ((existing._module ?? existing) === mod) modIndex = i;
+      else if (resolvedId && existing.id === resolvedId && matchedIndex < 0)
         matchedIndex = i;
-        break;
-      }
     }
-    if (sameMod) continue;
+    if (modIndex >= 0) {
+      // Registered already: under this id, nothing changes; under another,
+      // the later registration wins (a module is under one id only: two
+      // would share its packed columns).
+      if (!resolvedId || _managedLayers[modIndex].id === resolvedId) continue;
+      _managedLayers.splice(modIndex, 1);
+      moved = true;
+      if (matchedIndex > modIndex) matchedIndex--;
+    }
     if (matchedIndex < 0) {
       let inInit = false;
       for (let i = 0; i < _initLayers.length; i++) {
@@ -2108,7 +2779,8 @@ export function registerDetectionLayers(layers) {
           break;
         }
       }
-      if (inInit && !record) continue;
+      // Moved here from another id (`modIndex`), it is registered here.
+      if (inInit && !record && modIndex < 0) continue;
     }
     const entry = _makeDetectionLayerEntry(mod, resolvedId, record);
     if (matchedIndex >= 0) {
@@ -2118,8 +2790,9 @@ export function registerDetectionLayers(layers) {
     }
     added++;
   }
-  if (added > 0) {
+  if (added > 0 || moved) {
     _rebuildActiveLayers();
+    _dropOffLayers();
     _labelSolveDirty = true;
     _hostLane?.requestPaint();
   }
@@ -2147,11 +2820,16 @@ function _releaseKeptPaintState() {
   _airScreenCount = 0;
   _airRectCount = 0;
   _airScreenHash.clear();
+  _vesselAirCount = 0;
   _airCacheCount = 0;
   _airCacheLayerIds.length = 0;
   _airCacheSourceIds.length = 0;
   _airCachePositions.length = 0;
   _airCacheCols.length = 0;
+  _airCacheMods.length = 0;
+  _airSpanIds.length = 0;
+  _airSpanMods.length = 0;
+  _airSpanCount = 0;
   _airCheckObj.position = null;
   _iconRectCount = 0;
   _protectedIconCount = 0;
@@ -2209,7 +2887,7 @@ function _addIconObstacle(layerId, sourceId) {
   const idx = _iconRectCount++;
   let rect = _iconRectPool[idx];
   if (!rect) {
-    rect = new Rect();
+    rect = new CornerRect();
     _iconRectPool[idx] = rect;
   }
   rect.x = sx - hw;
@@ -2271,8 +2949,9 @@ export function destroyDetection() {
   _calloutCount = 0;
   _initLayers = [];
   _managedLayers = [];
+  _packedByMod.clear();
   _everManagedIds.clear();
-  _everManagedMods.clear();
+  _everManagedMods = new WeakSet();
   _layers = [];
   _onModeChange = null;
   _hostCanvas = null;
@@ -2288,7 +2967,7 @@ export function destroyDetection() {
   _resetMotionState();
   _releaseKeptPaintState();
   _useOcclusionProbe(null);
-  _lastLabelSolveAt = 0;
+  _lastLabelSolve[0] = 0;
   _labelSolveDirty = true;
   _lastDiagnostics = null;
   _lastSolveSnapshot = { demandByLayer: {}, cohortByLayer: {}, cohortCount: 0 };
@@ -2535,6 +3214,9 @@ export function getDetectionTuning() {
  * @returns {void}
  */
 export function markDetectionSourcesChanged(reason = 'sources-changed') {
+  // A layer switched off or taken away is let go of now, not at the next
+  // collection (which a still scene may never paint).
+  _dropOffLayers();
   if (_mode === MODE_OFF) return;
   _labelSolveDirty = true;
   if (_lastDiagnostics) _lastDiagnostics.lastSourceChangeReason = reason;
@@ -2709,7 +3391,7 @@ function _applyModeState() {
     _resetMotionState();
     _releaseKeptPaintState();
     _occlusionProbe.reset();
-    _lastLabelSolveAt = 0;
+    _lastLabelSolve[0] = 0;
     _labelSolveDirty = true;
     _lastSolveSnapshot = {
       demandByLayer: {},
@@ -2892,18 +3574,28 @@ function _collectNonSolveDetectableObjects(renderIdentities) {
   _releaseRows();
   _cappedQuery.mode = label;
   _uncappedQuery.mode = label;
+  const trackVesselAir = _hasEnabledVesselLayer();
 
   for (let i = 0; i < _layers.length; i++) {
     const layer = _layers[i];
     if (layer._record && layer._record.enabled === false) continue;
+    _collectingMod = layer._module ?? layer;
     const layerId = layer.id;
     const query = UNCAPPED_CANDIDATE_LAYERS.has(layerId)
       ? _uncappedQuery
       : _cappedQuery;
     // Satellites keep full collection on non-solve frames too (usually <= 840)
     // so every passing orbital satellite updates the 3D fly-over cutout buffer.
+    // Aircraft layers also keep full collection when vessels are enabled so
+    // newly entering aircraft protect against overlapping vessel callouts on
+    // frame 1 even at continental and globe altitudes.
+    const isAircraftLayer =
+      layerId === 'flights' ||
+      layerId === 'military' ||
+      isSubordinatedFlightLayer(layerId);
     const byId =
       layerId !== 'satellites' &&
+      !(trackVesselAir && isAircraftLayer) &&
       typeof layer.getDetectableObjectById === 'function';
     let source = null;
     try {
@@ -2932,7 +3624,7 @@ function _collectNonSolveDetectableObjects(renderIdentities) {
       continue;
     }
     if (byId) {
-      const packed = _packedFor(layerId);
+      const packed = _packedFor(_collectingMod);
       // clear() allocates a new table even when the set is empty.
       if (_nonSolveSeenIds.size > 0) _nonSolveSeenIds.clear();
       try {
@@ -2981,7 +3673,7 @@ function _collectNonSolveDetectableObjects(renderIdentities) {
       continue;
     }
     if (typeof layer.getDetectableObjects !== 'function') continue;
-    const packed = _packedFor(layerId);
+    const packed = _packedFor(_collectingMod);
     try {
       const items = layer.getDetectableObjects(query);
       if (items && items.length > 0) {
@@ -2996,6 +3688,7 @@ function _collectNonSolveDetectableObjects(renderIdentities) {
     }
     packed.trim();
   }
+  _collectingMod = null;
   return _rowCount;
 }
 
@@ -3015,6 +3708,7 @@ function _collectDetectableObjects(allGlyphs = false) {
   for (let i = 0; i < _layers.length; i++) {
     const layer = _layers[i];
     if (layer._record && layer._record.enabled === false) continue;
+    _collectingMod = layer._module ?? layer;
     const query = allGlyphs
       ? _allGlyphQuery
       : UNCAPPED_CANDIDATE_LAYERS.has(layer.id)
@@ -3039,7 +3733,7 @@ function _collectDetectableObjects(allGlyphs = false) {
           }
     } else {
       if (typeof layer.getDetectableObjects !== 'function') continue;
-      const packed = _packedFor(layer.id);
+      const packed = _packedFor(_collectingMod);
       cols = packed;
       try {
         const items = layer.getDetectableObjects(query);
@@ -3077,6 +3771,7 @@ function _collectDetectableObjects(allGlyphs = false) {
   }
 
   _collectedRanges.length = rangeCount;
+  _collectingMod = null;
   return _rowCount;
 }
 
@@ -3237,7 +3932,15 @@ function _detectionSpotlightColor(
     : baseColor;
 }
 
-function _semanticPriority(obj, layerWeight = 1, isSpotlightMatched = false) {
+/**
+ * `_semanticPriority`'s layer weight, written by its caller just before the
+ * call: passed as a number it would be boxed (it is a fraction for most
+ * layers), for every contact a solve sweeps.
+ */
+const _priorityArgs = new Float64Array(1);
+
+function _semanticPriority(obj, isSpotlightMatched = false) {
+  const layerWeight = _priorityArgs[0];
   const salience = Number.isFinite(obj.salience)
     ? Math.max(0, Math.min(3, Math.floor(obj.salience)))
     : 0;
@@ -3405,8 +4108,9 @@ let _bracketMapKeyCount = 0;
 
 /**
  * Where a path map key is drawn among the others: 2 for the style's
- * emergency colour (on top), 1 for the spotlight match colour, 0 for the
- * rest. Cased keys go with their colour.
+ * emergency colour (on top), 1 for the spotlight match colour, 0 for regular
+ * brackets, and -4..-1 for vehicle frames (`sim -> free -> slow -> jam`) so
+ * red jam frames always sit on top of yellow slow and green free frames.
  */
 function _bracketKeyRank(key) {
   const emergency = _theme.tiers?.emergency;
@@ -3414,9 +4118,19 @@ function _bracketKeyRank(key) {
     return 2;
   if (
     key === SPOTLIGHT_MATCH_COLOR_CSS ||
-    key === _casedKey(SPOTLIGHT_MATCH_COLOR_CSS)
+    key === _casedKey(SPOTLIGHT_MATCH_COLOR_CSS) ||
+    key === _frameKey(SPOTLIGHT_MATCH_COLOR_CSS)
   )
     return 1;
+  if (key.endsWith('|frame')) {
+    const jam = _theme.tiers?.veh_jam;
+    if (jam && key === _frameKey(jam)) return -1;
+    const slow = _theme.tiers?.veh_slow;
+    if (slow && key === _frameKey(slow)) return -2;
+    const free = _theme.tiers?.veh_free;
+    if (free && key === _frameKey(free)) return -3;
+    return -4;
+  }
   return 0;
 }
 
@@ -3470,7 +4184,16 @@ function _paintBracketMap(ctx, map, coreWidth) {
     keys[k] = undefined;
     for (const entry of bands) {
       if (entry) {
-        if (entry.strongCasing) {
+        if (entry.isFrame) {
+          paintDetectionFrame(
+            ctx,
+            entry.path,
+            entry.color,
+            entry.alpha * _bracketPresentationAlpha,
+            entry.cornerPath,
+            coreWidth,
+          );
+        } else if (entry.strongCasing) {
           paintDetectionBracket(
             ctx,
             entry.path,
@@ -3534,6 +4257,17 @@ function _casedKey(color) {
   return key;
 }
 
+/** A closed frame colour's path map key, made once a colour. */
+const _frameKeys = new Map();
+function _frameKey(color) {
+  let key = _frameKeys.get(color);
+  if (key === undefined) {
+    key = `${color}|frame`;
+    _frameKeys.set(color, key);
+  }
+  return key;
+}
+
 function appendBandedBracket(
   map,
   color,
@@ -3548,7 +4282,12 @@ function appendBandedBracket(
   const halfH = _bandArgs[4];
   const band = bracketAlphaBand(alpha, steps);
   if (band === 0) return false;
-  const mapKey = strongCasing ? _casedKey(color) : color;
+  const isFrame = bracketShape === BRACKET_SHAPE_FRAME;
+  const mapKey = isFrame
+    ? _frameKey(color)
+    : strongCasing
+      ? _casedKey(color)
+      : color;
   let bands = map.get(mapKey);
   if (!bands) {
     bands = _bandArrayPool.pop() || new Array(BRACKET_ALPHA_STEPS + 1);
@@ -3556,10 +4295,19 @@ function appendBandedBracket(
   }
   let entry = bands[band];
   if (!entry) {
-    entry = { color, alpha: band / steps, strongCasing, path: new Path2D() };
+    entry = {
+      color,
+      alpha: band / steps,
+      strongCasing: isFrame ? false : strongCasing,
+      isFrame,
+      path: new Path2D(),
+      cornerPath: isFrame ? new Path2D() : null,
+    };
     bands[band] = entry;
   }
-  if (bracketShape === BRACKET_SHAPE_HALF) {
+  if (isFrame) {
+    appendDetectionFrame(entry.path, sx, sy, halfW, halfH, entry.cornerPath);
+  } else if (bracketShape === BRACKET_SHAPE_HALF) {
     appendSnappedHalfBracket(entry.path, sx, sy, halfW, halfH);
   } else {
     appendTransitBracket(entry.path, sx, sy, halfW, halfH);
@@ -4160,16 +4908,14 @@ function _paintCalloutLane(frame) {
 }
 
 /**
- * Scale a callout's plate for what sits behind it. Ground keeps the full
- * per-theme plate; sky feathers down to `SKY_PLATE_SCALE` of it, because the
- * plate's whole job — holding small mono text off busy sunlit imagery — does
- * not exist against an empty horizon. See `SKY_PLATE_SCALE` for the taste call.
- * @param {number} skyFactor 0 (ground behind) … 1 (sky behind).
- * @returns {number} Multiplier applied to the plate fill only.
+ * The sky's share behind a callout, 0 (ground) to 1 (sky), from
+ * `skyBackdropFactorInto`: its plate is scaled by `1 + (SKY_PLATE_SCALE - 1)`
+ * times it. Ground keeps the full per-theme plate; sky feathers down to
+ * `SKY_PLATE_SCALE` of it, because the plate's whole job — holding small mono
+ * text off busy sunlit imagery — does not exist against an empty horizon. See
+ * `SKY_PLATE_SCALE` for the taste call.
  */
-function _plateScaleForBackdrop(skyFactor) {
-  return 1 + (SKY_PLATE_SCALE - 1) * skyFactor;
-}
+const _skyBehind = new Float64Array(1);
 
 /**
  * The eye's height above the ellipsoid (m) for this paint, from the host
@@ -4641,6 +5387,7 @@ function _projectGlyphAt(obj, vp, width, height) {
 }
 
 function _bracketShapeFor(obj) {
+  if (obj.bracketShape === 'frame') return BRACKET_SHAPE_FRAME;
   if (obj.bracketShape === 'half') return BRACKET_SHAPE_HALF;
   if (obj.tier?.startsWith('transit_') === true) return BRACKET_SHAPE_TRANSIT;
   const type = obj.type;
@@ -4674,7 +5421,14 @@ function _baseHalfExtents(obj, camPos, isProtected, out) {
       return;
     }
     const pad = isProtected ? 3 : 0;
-    const minH = type === 'SAT' ? (isProtected ? 11 : 8) : 6;
+    const minH =
+      obj.bracketShape === 'frame'
+        ? 3
+        : type === 'SAT'
+          ? isProtected
+            ? 11
+            : 8
+          : 6;
     out.halfW = Math.max(minH, obj.bracketHalfWidth + pad);
     out.halfH = Math.max(minH, obj.bracketHalfHeight + pad);
     return;
@@ -4897,16 +5651,59 @@ function _aboveDetectionHorizonOf(
 }
 
 /**
+ * The pass's horizon in numbers (the occluder's `horizonInto`), for the
+ * rows' tests: taken once a detection pass (`_detectionPass`; the eye does
+ * not move within one), for the occluder it was taken from.
+ */
+const _rowHorizon = new Float64Array(7);
+let _rowHorizonOf = null;
+let _rowHorizonPass = -1;
+let _rowHorizonNumeric = false;
+
+/**
+ * Take the pass's horizon numbers from `occluder` if not taken yet.
+ * @returns {boolean} Whether they are there (`_rowHorizonHides` answers);
+ *   else the occluder's own test is asked.
+ */
+function _takeRowHorizon(occluder) {
+  if (_rowHorizonOf !== occluder || _rowHorizonPass !== _detectionPass) {
+    _rowHorizonOf = occluder;
+    _rowHorizonPass = _detectionPass;
+    _rowHorizonNumeric =
+      typeof occluder.horizonInto === 'function' &&
+      occluder.horizonInto(_rowHorizon) === true;
+  }
+  return _rowHorizonNumeric;
+}
+
+/**
+ * Whether the paint's horizon (`_rowHorizon`) hides the point in
+ * `xyz[0..2]`: the renderer's `isOccludedAt`, its sums in its order.
+ */
+function _rowHorizonHides(xyz) {
+  const h = _rowHorizon;
+  const tx = xyz[0] * h[0] - h[3];
+  const ty = xyz[1] * h[1] - h[4];
+  const tz = xyz[2] * h[2] - h[5];
+  const dot = -(tx * h[3] + ty * h[4] + tz * h[5]);
+  const limb = h[6];
+  return limb < 0
+    ? dot > 0
+    : dot > limb && (dot * dot) / (tx * tx + ty * ty + tz * tz) > limb;
+}
+
+/**
  * `_contactAboveHorizonAt` of a row read into `_candXYZ` (`_readRow`), of
  * type `type`: the same tests in the same order, its box let go below.
  */
 function _rowAboveHorizon(occluder, cols, slot, type, state) {
-  // A packed object, or a source slot's record where one was made.
-  const rec = cols.records[slot];
-  const protectedStamp =
-    rec === undefined ? undefined : rec._protectedPaintStamp;
+  _takeRowHorizon(occluder);
   let above;
   if (typeof occluder.isPointVisibleAt !== 'function') {
+    // A packed object, or a source slot's record where one was made.
+    const rec = cols.records[slot];
+    const protectedStamp =
+      rec === undefined ? undefined : rec._protectedPaintStamp;
     let position = _candPos;
     if (cols.packed) position = rec.position;
     else {
@@ -4921,7 +5718,12 @@ function _rowAboveHorizon(occluder, cols, slot, type, state) {
       type,
       protectedStamp,
     );
-  } else if (!occluder.isPointVisibleAt(_candXYZ)) above = false;
+  } else if (
+    _rowHorizonNumeric
+      ? _rowHorizonHides(_candXYZ)
+      : !occluder.isPointVisibleAt(_candXYZ)
+  )
+    above = false;
   else if (
     type === 'SAT' ||
     (!_orbitalActive &&
@@ -4930,6 +5732,10 @@ function _rowAboveHorizon(occluder, cols, slot, type, state) {
   )
     above = true;
   else {
+    // Read only here: most rows are judged by the horizon alone.
+    const rec = cols.records[slot];
+    const protectedStamp =
+      rec === undefined ? undefined : rec._protectedPaintStamp;
     const previous = _paintFrameStamp - 1;
     if (state?.paintedStamp === previous || protectedStamp === previous)
       above = true;
@@ -4942,7 +5748,9 @@ function _rowAboveHorizon(occluder, cols, slot, type, state) {
       _entryXYZ[0] = x * scale;
       _entryXYZ[1] = y * scale;
       _entryXYZ[2] = z * scale;
-      above = occluder.isPointVisibleAt(_entryXYZ);
+      above = _rowHorizonNumeric
+        ? !_rowHorizonHides(_entryXYZ)
+        : occluder.isPointVisibleAt(_entryXYZ);
     }
   }
   if (above) return true;
@@ -5020,8 +5828,9 @@ function _rowBaseHalfExtents(cols, slot, type, camPos, isProtected, out) {
       out.halfH = bh;
       return;
     }
+    const isFrame = cols.packed && cols.records[slot]?.bracketShape === 'frame';
     const pad = isProtected ? 3 : 0;
-    const minH = type === 'SAT' ? (isProtected ? 11 : 8) : 6;
+    const minH = isFrame ? 3 : type === 'SAT' ? (isProtected ? 11 : 8) : 6;
     out.halfW = Math.max(minH, bw + pad);
     out.halfH = Math.max(minH, bh + pad);
     return;
@@ -5204,115 +6013,136 @@ function _detectionKeyForObj(obj, layerId, sourceId) {
   return key;
 }
 
+/**
+ * A label candidate (`_acquireCandidateRecord`), every field in its own
+ * class from the start: a candidate is written every paint, and fields
+ * added later, or numbers a shape holds as any value, have each number
+ * written boxed. Its numbers' starting values are written as they were.
+ */
+class CandidateRecord {
+  constructor() {
+    this._candStamp = 0;
+    this.key = '';
+    this.layerId = '';
+    this.sourceId = null;
+    this.type = 'UNK';
+    this.priority = 0;
+    this.screenX = 0;
+    this.screenY = 0;
+    this.centerDistance = 0;
+    this.keyholeAlpha = 0;
+    this.spreadRank = 0;
+    this.placements = NO_PLACEMENTS;
+    // Its placements by how many it has: an array of each length, made
+    // once and written (`_buildLabelPlacementsInto`).
+    this._placementsByCount = [
+      [null],
+      [null, null],
+      [null, null, null],
+      [null, null, null, null],
+    ];
+    this._slots = [
+      {
+        corner: 'TOP',
+        leadToSide: 'BOTTOM',
+        obstructed: false,
+        cardX: 0,
+        cardY: 0,
+        leadFromX: 0,
+        leadFromY: 0,
+        leadToX: 0,
+        leadToY: 0,
+        centerX: 0,
+        centerY: 0,
+        keyholeAlpha: 0,
+        primaryX: 0,
+        microX: 0,
+        baseline: 0,
+        rect: new CornerRect(),
+      },
+      {
+        corner: 'BOTTOM',
+        leadToSide: 'TOP',
+        obstructed: false,
+        cardX: 0,
+        cardY: 0,
+        leadFromX: 0,
+        leadFromY: 0,
+        leadToX: 0,
+        leadToY: 0,
+        centerX: 0,
+        centerY: 0,
+        keyholeAlpha: 0,
+        primaryX: 0,
+        microX: 0,
+        baseline: 0,
+        rect: new CornerRect(),
+      },
+      {
+        corner: 'RIGHT',
+        leadToSide: 'LEFT',
+        obstructed: false,
+        cardX: 0,
+        cardY: 0,
+        leadFromX: 0,
+        leadFromY: 0,
+        leadToX: 0,
+        leadToY: 0,
+        centerX: 0,
+        centerY: 0,
+        keyholeAlpha: 0,
+        primaryX: 0,
+        microX: 0,
+        baseline: 0,
+        rect: new CornerRect(),
+      },
+      {
+        corner: 'LEFT',
+        leadToSide: 'RIGHT',
+        obstructed: false,
+        cardX: 0,
+        cardY: 0,
+        leadFromX: 0,
+        leadFromY: 0,
+        leadToX: 0,
+        leadToY: 0,
+        centerX: 0,
+        centerY: 0,
+        keyholeAlpha: 0,
+        primaryX: 0,
+        microX: 0,
+        baseline: 0,
+        rect: new CornerRect(),
+      },
+    ];
+    this._anchorX = 0;
+    this._anchorY = 0;
+    this.color = '';
+    this.sonarFactor = 1;
+    this.plateScale = 1;
+    this.primary = '';
+    this.micro = '';
+    this.hasMicro = false;
+    this.dimMicro = false;
+    this.cardSourceId = '';
+    this.cardEntryId = '';
+    this._cardCharW = 0;
+    this._cardW = 0;
+    this._cardH = 0;
+    this._cardPrimaryX = 0;
+    this._cardMicroX = 0;
+    this._cardBaseline = 0;
+    this.spotlightMatch = false;
+    this.emphasis = false;
+  }
+}
+
 function _acquireCandidateRecord(key) {
   let rec = _candidateCache.get(key);
   if (rec) return rec;
   rec = _candidateFreeList.pop();
   if (!rec) {
-    rec = {
-      key: '',
-      layerId: '',
-      sourceId: null,
-      type: 'UNK',
-      priority: 0,
-      screenX: 0,
-      screenY: 0,
-      centerDistance: 0,
-      keyholeAlpha: 0,
-      spreadRank: 0,
-      placements: [],
-      _slots: [
-        {
-          corner: 'TOP',
-          leadToSide: 'BOTTOM',
-          obstructed: false,
-          cardX: 0,
-          cardY: 0,
-          leadFromX: 0,
-          leadFromY: 0,
-          leadToX: 0,
-          leadToY: 0,
-          centerX: 0,
-          centerY: 0,
-          keyholeAlpha: 0,
-          primaryX: 0,
-          microX: 0,
-          baseline: 0,
-          rect: { x: 0, y: 0, w: 0, h: 0 },
-        },
-        {
-          corner: 'BOTTOM',
-          leadToSide: 'TOP',
-          obstructed: false,
-          cardX: 0,
-          cardY: 0,
-          leadFromX: 0,
-          leadFromY: 0,
-          leadToX: 0,
-          leadToY: 0,
-          centerX: 0,
-          centerY: 0,
-          keyholeAlpha: 0,
-          primaryX: 0,
-          microX: 0,
-          baseline: 0,
-          rect: { x: 0, y: 0, w: 0, h: 0 },
-        },
-        {
-          corner: 'RIGHT',
-          leadToSide: 'LEFT',
-          obstructed: false,
-          cardX: 0,
-          cardY: 0,
-          leadFromX: 0,
-          leadFromY: 0,
-          leadToX: 0,
-          leadToY: 0,
-          centerX: 0,
-          centerY: 0,
-          keyholeAlpha: 0,
-          primaryX: 0,
-          microX: 0,
-          baseline: 0,
-          rect: { x: 0, y: 0, w: 0, h: 0 },
-        },
-        {
-          corner: 'LEFT',
-          leadToSide: 'RIGHT',
-          obstructed: false,
-          cardX: 0,
-          cardY: 0,
-          leadFromX: 0,
-          leadFromY: 0,
-          leadToX: 0,
-          leadToY: 0,
-          centerX: 0,
-          centerY: 0,
-          keyholeAlpha: 0,
-          primaryX: 0,
-          microX: 0,
-          baseline: 0,
-          rect: { x: 0, y: 0, w: 0, h: 0 },
-        },
-      ],
-      _anchorX: 0,
-      _anchorY: 0,
-      color: '',
-      sonarFactor: 1,
-      plateScale: 1,
-      primary: '',
-      micro: '',
-      hasMicro: false,
-      dimMicro: false,
-      cardSourceId: '',
-      cardEntryId: '',
-      _cardCharW: 0,
-      _cardW: 0,
-      _cardH: 0,
-      _cardPrimaryX: 0,
-      _cardMicroX: 0,
-      _cardBaseline: 0,
-    };
+    rec = new CandidateRecord();
   }
   rec.key = key;
   _candidateCache.set(key, rec);
@@ -5322,23 +6152,59 @@ function _acquireCandidateRecord(key) {
 function _pruneCandidateCache() {
   if (_candidateCache.size <= _labelArbiter.states.size * 2 + 64) return;
   for (const [key, rec] of _candidateCache) {
-    if (_candidateMap.has(key) || _labelArbiter.states.has(key)) continue;
+    if (_isCurrentCandidate(key) || _labelArbiter.states.has(key)) continue;
     _candidateCache.delete(key);
     rec.sourceId = null;
-    rec.placements.length = 0;
+    rec.placements = NO_PLACEMENTS;
     if (_candidateFreeList.length < 512) _candidateFreeList.push(rec);
   }
 }
 
 /** Populate pooled candidate placements in place (zero per-frame allocations). */
+/**
+ * A candidate's placements where it has none: one empty array, never written.
+ * Where it has some, `_buildLabelPlacementsInto` sorts them in
+ * `_placementSort` and copies them into the candidate's array of that
+ * length (`_placementsByCount`): no array's length changes (one cut back
+ * gives its store back, and grows again).
+ */
+/**
+ * A label corner's card rectangle, of its own class with numbers as doubles
+ * from the start: written for every corner of every candidate each paint,
+ * where a shape other code also stores other values in would have each
+ * number boxed.
+ */
+class CornerRect {
+  constructor() {
+    this.x = 0.5;
+    this.y = 0.5;
+    this.w = 0.5;
+    this.h = 0.5;
+  }
+}
+
+const NO_PLACEMENTS = [];
+const _placementSort = [null, null, null, null];
+
+/**
+ * `_buildLabelPlacementsInto`'s numbers (`PLACE_*`), written by its caller
+ * just before the call: passed as numbers they would be boxed.
+ */
+const _placeArgs = new Float64Array(8);
+const PLACE_SX = 0;
+const PLACE_SY = 1;
+const PLACE_HALF_W = 2;
+const PLACE_HALF_H = 3;
+const PLACE_WIDTH = 4;
+const PLACE_HEIGHT = 5;
+/** The contact's heading, NaN for one that is not a number. */
+const PLACE_HEADING = 6;
+const PLACE_CAMERA_HEADING = 7;
+/** A corner's centre for `keyholeFadeAlphaAt`, and its alpha. */
+const _placeKeyhole = new Float64Array(4);
+
 function _buildLabelPlacementsInto(
   rec,
-  sx,
-  sy,
-  halfW,
-  halfH,
-  width,
-  height,
   keyhole,
   occlusionRects,
   occupied,
@@ -5348,15 +6214,22 @@ function _buildLabelPlacementsInto(
   isIncumbent,
   layerId,
   sourceId,
-  headingDeg,
-  cameraHeadingRad,
   iconObstacles,
+  emphasis,
 ) {
+  const sx = _placeArgs[PLACE_SX];
+  const sy = _placeArgs[PLACE_SY];
+  const halfW = _placeArgs[PLACE_HALF_W];
+  const halfH = _placeArgs[PLACE_HALF_H];
+  const width = _placeArgs[PLACE_WIDTH];
+  const height = _placeArgs[PLACE_HEIGHT];
+  const headingDeg = _placeArgs[PLACE_HEADING];
+  const cameraHeadingRad = _placeArgs[PLACE_CAMERA_HEADING];
   const tickLen = 8;
   const cardW = rec._cardW;
   const cardH = rec._cardH;
   const slots = rec._slots;
-  const placements = rec.placements;
+  const placements = _placementSort;
   let count = 0,
     inBounds = 0,
     offChrome = 0;
@@ -5366,7 +6239,7 @@ function _buildLabelPlacementsInto(
     !isIncumbent &&
     (sx < 20 || sx > width - 20 || sy < 20 || sy > height - 20)
   ) {
-    placements.length = 0;
+    rec.placements = NO_PLACEMENTS;
     return 0;
   }
 
@@ -5384,9 +6257,8 @@ function _buildLabelPlacementsInto(
   let crowdY = 0;
   let crowdMag = 0;
   if (iconObstacles) {
-    iconObstacles.neighborVectorExcludingOwner(
-      sx,
-      sy,
+    iconObstacles.neighborVectorExcludingOwnerAt(
+      _placeArgs,
       NEIGHBOR_FAN_RADIUS_PX,
       layerId,
       sourceId,
@@ -5482,6 +6354,15 @@ function _buildLabelPlacementsInto(
     if (layerId === 'alpr-cameras' && _rectOverlapsPrevBadges(cardRect, 2)) {
       continue;
     }
+    if (
+      !isIncumbent &&
+      layerId === 'ais-live-vessels' &&
+      !emphasis &&
+      _vesselAirCount > 0 &&
+      _rectHitsVesselAir(cardRect, 6)
+    ) {
+      continue;
+    }
     let hitsNeighborIcon = false;
     if (iconObstacles) {
       hitsNeighborIcon = iconObstacles.collidesExcludingOwner(
@@ -5496,10 +6377,11 @@ function _buildLabelPlacementsInto(
     slot.obstructed = hitsNeighborIcon;
     const centerX = cardX + cardW * 0.5;
     const centerY = cardY + cardH * 0.5;
-    const radialAlpha = Math.max(
-      keyholeFadeAlpha(centerX, centerY, keyhole, _keyholeOutsideOpacity),
-      _currentLabelOutsideFloor,
-    );
+    _placeKeyhole[0] = centerX;
+    _placeKeyhole[1] = centerY;
+    _placeKeyhole[3] = _keyholeOutsideOpacity;
+    keyholeFadeAlphaAt(keyhole, _placeKeyhole);
+    const radialAlpha = Math.max(_placeKeyhole[2], _currentLabelOutsideFloor);
     // The aperture guides acquisition. It has no say in retaining a label.
     if (!isIncumbent && radialAlpha < 0.2) continue;
     slot.cardX = cardX;
@@ -5553,7 +6435,15 @@ function _buildLabelPlacementsInto(
       !inBounds ? 'edge' : !offChrome ? 'panel' : 'collision',
       'no-clear-corner',
     );
-  placements.length = count;
+  if (count === 0) rec.placements = NO_PLACEMENTS;
+  else {
+    const out = rec._placementsByCount[count - 1];
+    for (let i = 0; i < count; i++) {
+      out[i] = placements[i];
+      placements[i] = null;
+    }
+    rec.placements = out;
+  }
   return count;
 }
 
@@ -5682,14 +6572,29 @@ function _materializeCandidate(
     rec._cardMicroX = card.microX;
     rec._cardBaseline = card.baseline;
   }
+  _placeArgs[PLACE_SX] = sx;
+  _placeArgs[PLACE_SY] = sy;
+  _placeArgs[PLACE_HALF_W] = halfW;
+  _placeArgs[PLACE_HALF_H] = halfH;
+  _placeArgs[PLACE_WIDTH] = width;
+  _placeArgs[PLACE_HEIGHT] = height;
+  const heading = obj.headingDeg;
+  _placeArgs[PLACE_HEADING] =
+    typeof heading === 'number' ? heading : Number.NaN;
+  _placeArgs[PLACE_CAMERA_HEADING] = cameraHeadingRad;
+  const isSpotMatch =
+    precomputedSpotMatch !== undefined
+      ? precomputedSpotMatch
+      : _detectionSpotlightMatched(
+          isSpotlightActive(),
+          hasLayerSpotlight(layerId),
+          layerId,
+          sourceId,
+          obj,
+        );
+  const emphasis = obj.tier === 'emergency' || isSpotMatch;
   const placementCount = _buildLabelPlacementsInto(
     rec,
-    sx,
-    sy,
-    halfW,
-    halfH,
-    width,
-    height,
     keyhole,
     occlusionRects,
     occupied,
@@ -5699,9 +6604,8 @@ function _materializeCandidate(
     isIncumbent,
     layerId,
     sourceId,
-    obj.headingDeg,
-    cameraHeadingRad,
     iconObstacles,
+    emphasis,
   );
   if (placementCount === 0) return null;
   let centerDistance = Number.POSITIVE_INFINITY;
@@ -5726,25 +6630,19 @@ function _materializeCandidate(
   rec.screenX = sx;
   rec.screenY = sy;
   rec.centerDistance = centerDistance;
-  rec.keyholeAlpha = isIncumbent ? 1 : keyholeAlpha;
+  // Stored apart, not one value of the two (an integer and a fraction
+  // merged are carried boxed).
+  if (isIncumbent) rec.keyholeAlpha = 1;
+  else rec.keyholeAlpha = keyholeAlpha;
   rec.spreadRank = spreadRank;
-  const isSpotMatch =
-    precomputedSpotMatch !== undefined
-      ? precomputedSpotMatch
-      : _detectionSpotlightMatched(
-          isSpotlightActive(),
-          hasLayerSpotlight(layerId),
-          layerId,
-          sourceId,
-          obj,
-        );
   rec.color = _detectionSpotlightColor(isSpotMatch, obj, color);
   rec.spotlightMatch = isSpotMatch;
-  rec.emphasis = obj.tier === 'emergency' || isSpotMatch;
+  rec.emphasis = emphasis;
   rec.sonarFactor = sonarLabelFactor;
-  rec.plateScale = _plateScaleForBackdrop(
-    skyBackdropFactor(cameraPosition, obj.position),
-  );
+  // The sky's share behind it read from an array (a number returned is
+  // boxed), its plate scaled by it (`_skyBehind`).
+  skyBackdropFactorInto(cameraPosition, obj.position, _skyBehind);
+  rec.plateScale = 1 + (SKY_PLATE_SCALE - 1) * _skyBehind[0];
   rec.cardSourceId = cardSourceId;
   rec.cardEntryId = cardEntryId;
   return rec;
@@ -6399,6 +7297,50 @@ const _overlayPass = new OverlayPass();
  * Paint detection against the shared host frame. Density and allocation select
  * text at every altitude, and ambient brackets above Regional.
  */
+/**
+ * This paint's tier colours and flight subordination, read by the functions
+ * the pass hands the solve and the paint (`pass.colorFor`,
+ * `pass.flightBracketMult`): the same functions every paint (a function made
+ * each paint is a new call target where the solve calls it, and V8 lets go
+ * of the solve's optimized code for it, the code that keeps its numbers
+ * unboxed).
+ */
+let _passTiers = null;
+let _passFlightSub = 0;
+let _passFlightBracketScale = 1;
+
+function _colorForTier(key) {
+  return (_passTiers && _passTiers[key]) || _theme.line;
+}
+
+function _hasEnabledVesselLayer() {
+  for (let l = 0; l < _layers.length; l++) {
+    const layer = _layers[l];
+    if (layer.id === 'ais-live-vessels' && layer._record?.enabled !== false) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function _vesselOverlapsAir(rect, entry) {
+  return (
+    _vesselAirCount > 0 &&
+    entry.layerId === 'ais-live-vessels' &&
+    !entry.emphasis &&
+    _rectHitsVesselAir(rect, 6)
+  );
+}
+
+function _flightBracketMultFor(layerId, obj, matched) {
+  return _passFlightSub > 0 &&
+    isSubordinatedFlightLayer(layerId) &&
+    !matched &&
+    !obj?.alert
+    ? _passFlightBracketScale
+    : 1;
+}
+
 function _drawOverlay(frame) {
   const pass = _overlayPass;
   _detectionPass += 1;
@@ -6410,6 +7352,7 @@ function _drawOverlay(frame) {
   _airScreenCount = 0;
   _airRectCount = 0;
   _airScreenHash.reset();
+  _vesselAirCount = 0;
   _protectedBracketByEntity.clear();
   _activeTrackedBracket = null;
   const { width, height } = frame;
@@ -6505,7 +7448,7 @@ function _drawOverlay(frame) {
     _labelSolveDirty ||
     isSettle ||
     cameraTeleported ||
-    now - _lastLabelSolveAt >= solveInterval;
+    now - _lastLabelSolve[0] >= solveInterval;
   const surfaceFactor =
     rawAltitude !== undefined ? deepSpaceSurfaceFactor(rawAltitude) : 1;
   const suppressAmbientSurface = surfaceFactor <= 0.02;
@@ -6598,7 +7541,7 @@ function _drawOverlay(frame) {
       // An empty solve is also a valid collection. Keep the solve clock
       // running so a newly arrived contact is discovered at the next solve.
       _collectedAllGlyphs = allGlyphs;
-      _lastLabelSolveAt = now;
+      _lastLabelSolve[0] = now;
     }
     _ctx.font = FONT;
     _drawScanlines(width, height, now);
@@ -6698,8 +7641,8 @@ function _drawOverlay(frame) {
 
   _ctx.font = FONT;
   if (!_charWidth) _charWidth = _ctx.measureText('0000000000').width / 10 || 6;
-  const tiers = _theme.tiers || null;
-  const colorFor = (key) => (tiers && tiers[key]) || _theme.line;
+  _passTiers = _theme.tiers || null;
+  const colorFor = _colorForTier;
   const ambientPaths = _ambientBracketPaths;
   const ambientOrbitalPaths = _ambientOrbitalPaths;
   const protectedPaths = _protectedBracketPaths;
@@ -6733,7 +7676,7 @@ function _drawOverlay(frame) {
   pass.placementBuildCount = 0;
   pass.contactCount = _lastDiagnostics?.contactCount ?? 0;
   const candidateMap = _candidateMap;
-  candidateMap.clear();
+  _candidateStamp++;
   _boxesByLayerCounts.clear();
 
   pass.didSolve = false;
@@ -6755,13 +7698,9 @@ function _drawOverlay(frame) {
     _lastFlightSubordination = flightSub;
     _labelSolveDirty = true;
   }
-  const flightBracketMult = (layerId, obj, matched) =>
-    flightSub > 0 &&
-    isSubordinatedFlightLayer(layerId) &&
-    !matched &&
-    !obj?.alert
-      ? flightBracketScale
-      : 1;
+  _passFlightSub = flightSub;
+  _passFlightBracketScale = flightBracketScale;
+  const flightBracketMult = _flightBracketMultFor;
 
   // What the solve and the paint read is copied onto the pass first: the
   // solve, a function of its own (`_solveOverlay`), and this pass together
@@ -6817,10 +7756,19 @@ function _drawOverlay(frame) {
     } else {
       // Above Regional, only refresh the bounded cohort between text solves.
       phaseBegin(PHASE_SWEEP);
+      const trackVesselAir = _hasEnabledVesselLayer();
       let cachedLayerId = '';
       let cachedBoxMap = null;
       let cachedRenderSet = null;
+      // The source its rows' states and labels are read by slot (`_slotMarks`).
+      let markedCols = null;
+      let marks = null;
+      let labelMarks = null;
+      _beginSlotMarks();
       let rangeIndex = 0;
+      // The range a source's row was last found in: its end, its layer.
+      let rangeEnd = 0;
+      let rangeLayer = null;
       for (let i = 0; i < rowCount; i++) {
         const cols = _rowCols[i];
         const slot = _rowSlot[i];
@@ -6857,9 +7805,12 @@ function _drawOverlay(frame) {
           }
         } else {
           if (reuseCollected) {
-            while (i >= _collectedRanges[rangeIndex].end) rangeIndex++;
-            if (_collectedRanges[rangeIndex].layer._record?.enabled === false)
-              continue;
+            if (i >= rangeEnd) {
+              while (i >= _collectedRanges[rangeIndex].end) rangeIndex++;
+              rangeEnd = _collectedRanges[rangeIndex].end;
+              rangeLayer = _collectedRanges[rangeIndex].layer;
+            }
+            if (rangeLayer._record?.enabled === false) continue;
           }
           // A slot let go, taken by another contact or hidden since it was
           // collected is passed over (its contact is gone, as a layer looked
@@ -6876,40 +7827,91 @@ function _drawOverlay(frame) {
         const flags = cols.flags[slot];
         const type = cols.types[cols.type[slot]];
         const isTracked = (flags & FLAG_TRACKED) !== 0;
-        if (!allGlyphs && (flags & FLAG_PIP_LOD) !== 0 && !isTracked) continue;
+        if (!allGlyphs && (flags & FLAG_PIP_LOD) !== 0 && !isTracked) {
+          if (trackVesselAir && type === 'AIR') {
+            _recordPipLodVesselAir(
+              cols,
+              slot,
+              layerId,
+              sourceId,
+              occluder,
+              viewProjection,
+              camPos,
+              width,
+              height,
+              spotlightActive,
+            );
+          }
+          continue;
+        }
         let state = null;
         let liveForRender = false;
+        let inRenderSet = false;
         if (!isTracked) {
           if (layerId !== cachedLayerId) {
             cachedLayerId = layerId;
             cachedBoxMap = _boxStatesByLayer.get(layerId) || null;
             cachedRenderSet = renderIdentities.get(layerId) || null;
+            markedCols = null;
           }
-          const held = cols.records[slot];
-          const cached = held === undefined ? undefined : held._boxState;
-          if (
-            cached &&
-            cached.active &&
-            cached.gen === _boxStateGeneration &&
-            cached.layerId === layerId &&
-            cached.sourceId === sourceId
-          ) {
-            state = cached;
-          } else {
-            if (cached) held._boxState = null;
-            if (cachedBoxMap) {
-              state = cachedBoxMap.get(sourceId) || null;
-              if (state && held !== undefined) held._boxState = state;
+          if (cols !== markedCols) {
+            markedCols = cols;
+            marks =
+              cachedBoxMap === null
+                ? null
+                : _slotMarks(cols, cachedBoxMap, false);
+            labelMarks =
+              cachedRenderSet === null
+                ? null
+                : _slotMarks(cols, cachedRenderSet, true);
+          }
+          if (marks !== null) {
+            // Its state by its slot: its record (as a source's slot has, once
+            // on the screen) is not read for the state it last held.
+            state = _markedBoxState(marks, slot, layerId, sourceId) || null;
+          } else if (cachedBoxMap !== null || cols.packed) {
+            const held = cols.records[slot];
+            const cached = held === undefined ? undefined : held._boxState;
+            if (
+              cached &&
+              cached.active &&
+              cached.gen === _boxStateGeneration &&
+              cached.layerId === layerId &&
+              cached.sourceId === sourceId
+            ) {
+              state = cached;
+            } else {
+              if (cached) held._boxState = null;
+              if (cachedBoxMap) {
+                state = cachedBoxMap.get(sourceId) || null;
+                if (state && held !== undefined) held._boxState = state;
+              }
             }
           }
-          liveForRender =
-            (flags & (FLAG_SKIP_LABEL | FLAG_TRACKED)) === 0 &&
-            cachedRenderSet !== null &&
-            cachedRenderSet.has(sourceId);
-          // Satellites still project on non-solve frames so passing orbital icons
-          // update the 3D fly-over aperture smoothly at 60 fps.
-          if (!allGlyphs && !state && !liveForRender && type !== 'SAT')
-            continue;
+          // Whether its label renders is read here only where it decides
+          // whether the row goes on: with every glyph drawn, once the row
+          // is on the screen (below), as nothing before reads it.
+          if (!allGlyphs) {
+            inRenderSet =
+              cachedRenderSet !== null &&
+              (labelMarks !== null
+                ? _markedLabel(labelMarks, slot)
+                : cachedRenderSet.has(sourceId));
+            liveForRender =
+              (flags & (FLAG_SKIP_LABEL | FLAG_TRACKED)) === 0 && inRenderSet;
+            // Satellites still project on non-solve frames so passing orbital
+            // icons update the 3D fly-over aperture smoothly at 60 fps.
+            // Visible aircraft also project when vessels are enabled so
+            // entering aircraft protect against overlapping vessel callouts
+            // on frame 1.
+            if (
+              !state &&
+              !liveForRender &&
+              type !== 'SAT' &&
+              !(trackVesselAir && type === 'AIR')
+            )
+              continue;
+          }
         } else {
           state = _lookupBoxState(_rowRecord(cols, slot), layerId, sourceId);
         }
@@ -7007,12 +8009,28 @@ function _drawOverlay(frame) {
             );
           continue;
         }
+        if (allGlyphs && !isTracked) {
+          inRenderSet =
+            cachedRenderSet !== null &&
+            (labelMarks !== null
+              ? _markedLabel(labelMarks, slot)
+              : cachedRenderSet.has(sourceId));
+          liveForRender = (flags & FLAG_SKIP_LABEL) === 0 && inRenderSet;
+        }
         if (type === 'SAT') {
-          _recordOrbitalScreen(
-            sx,
-            sy,
-            Math.max(5.5, Math.min(halfW, halfH) * 0.65),
-          );
+          _orbitalArgs[0] = sx;
+          _orbitalArgs[1] = sy;
+          _orbitalArgs[2] = Math.max(5.5, Math.min(halfW, halfH) * 0.65);
+          _recordOrbitalScreen();
+          if (!allGlyphs && !isTracked && !state && !liveForRender) continue;
+        } else if (trackVesselAir && type === 'AIR') {
+          _vesselAirArgs[0] = sx;
+          _vesselAirArgs[1] = sy;
+          _vesselAirArgs[2] = Math.max(6.5, halfW);
+          _vesselAirArgs[3] = Math.max(6.5, halfH);
+          _vesselAirArgs[4] = width;
+          _vesselAirArgs[5] = height;
+          _recordVesselAir();
           if (!allGlyphs && !isTracked && !state && !liveForRender) continue;
         }
         // On the screen: read as an object from here.
@@ -7048,6 +8066,7 @@ function _drawOverlay(frame) {
           }
         }
 
+        const bracketShape = _bracketShapeFor(obj);
         const color = colorFor(resolveTier(obj));
         _alphaSlots[0] = sx;
         _alphaSlots[1] = sy;
@@ -7070,7 +8089,6 @@ function _drawOverlay(frame) {
                 ? heldBoxFloor
                 : 0,
         );
-        const bracketShape = _bracketShapeFor(obj);
         if (allGlyphs && !isTracked) {
           const base =
             _pushGlyphRow(
@@ -7080,7 +8098,7 @@ function _drawOverlay(frame) {
               sourceId,
               color,
               bracketShape,
-              renderIdentities.get(layerId)?.has(sourceId),
+              inRenderSet,
             ) * PAINT_ROW_STRIDE;
           _paintRowNum[base + ROW_SX] = sx;
           _paintRowNum[base + ROW_SY] = sy;
@@ -7192,12 +8210,8 @@ function _drawOverlay(frame) {
         }
 
         if (liveForRender) {
-          const layerWeight = layerWeightFor(layerId, altitude, flightSub);
-          const priority = _semanticPriority(
-            obj,
-            layerWeight,
-            isSpotMatchNonSolve,
-          );
+          _priorityArgs[0] = layerWeightFor(layerId, altitude, flightSub);
+          const priority = _semanticPriority(obj, isSpotMatchNonSolve);
           pass.placementBuildCount++;
           _matArgs[MAT_SX] = sx;
           _matArgs[MAT_SY] = sy;
@@ -7223,9 +8237,7 @@ function _drawOverlay(frame) {
             null,
             isSpotMatchNonSolve,
           );
-          if (cand && !candidateMap.has(cand.key)) {
-            candidateMap.set(cand.key, cand);
-          }
+          if (cand && !_isCurrentCandidate(cand.key)) _addCandidate(cand);
         }
       }
       _occlusionProbe.endFrame();
@@ -7380,6 +8392,7 @@ function _drawOverlay(frame) {
   }
   _ctx.lineWidth = 1;
 
+  _dropStaleCandidates();
   let renderEntries = _labelArbiter.renderEntries(
     candidateMap,
     now,
@@ -7424,6 +8437,7 @@ function _drawOverlay(frame) {
   _calloutCount = 0;
   const checkRect = _paintCheckRect;
   const rectHardBlocked = (rect, cand) => {
+    if (_vesselOverlapsAir(rect, cand)) return true;
     if (
       rect.x < 0 ||
       rect.y < 10 ||
@@ -7758,6 +8772,10 @@ function _drawOverlay(frame) {
     );
     checkRect.x = _clamp(checkRect.x, 0, width - row.w);
     checkRect.y = _clamp(checkRect.y, 0, height - row.h);
+    if (_vesselOverlapsAir(checkRect, row)) {
+      row.exitAlpha = 0;
+      continue;
+    }
     if (
       (rectIntersectsAny(checkRect, calloutOcclusionRects) ||
         _rectIntersectsAnnotationCallouts(checkRect, _frameAnnotationRects) ||
@@ -7806,18 +8824,17 @@ function _drawOverlay(frame) {
     (groupBrackets || Boolean(frame.hasSurfaceMarkers))
   ) {
     let cachedLayerId = '';
+    let cachedLayerMod = null;
     let cachedLayerEnabled = true;
     for (let i = 0; i < _airCacheCount; i++) {
       const layerId = _airCacheLayerIds[i];
-      if (layerId !== cachedLayerId) {
+      // Judged by the layer it was cached from (`_airCacheMods`): another
+      // layer under its id switched off leaves it be.
+      const mod = _airCacheMods[i] ?? null;
+      if (i === 0 || layerId !== cachedLayerId || mod !== cachedLayerMod) {
         cachedLayerId = layerId;
-        cachedLayerEnabled = false;
-        for (let l = 0; l < _layers.length; l++) {
-          if (_layers[l].id === layerId) {
-            cachedLayerEnabled = _layers[l]._record?.enabled !== false;
-            break;
-          }
-        }
+        cachedLayerMod = mod;
+        cachedLayerEnabled = _layerOn(layerId, mod ?? undefined);
       }
       if (!cachedLayerEnabled) continue;
       let pos = _airCachePositions[i];
@@ -7836,9 +8853,18 @@ function _drawOverlay(frame) {
         pos = _airCachePos;
       }
       if (!pos) continue;
-      if (occluder && !occluder.isPointVisible(pos)) continue;
+      if (occluder) {
+        if (_takeRowHorizon(occluder)) {
+          _airTestXYZ[0] = pos.x;
+          _airTestXYZ[1] = pos.y;
+          _airTestXYZ[2] = pos.z;
+          if (_rowHorizonHides(_airTestXYZ)) continue;
+        } else if (!occluder.isPointVisible(pos)) continue;
+      }
       _airCheckObj.position = pos;
       const screen = _projectGlyph(_airCheckObj, viewProjection, width, height);
+      // Not kept past the test: it may be a layer's own point.
+      _airCheckObj.position = null;
       if (!screen) continue;
       const sx = screen.x;
       const sy = screen.y;
@@ -7945,9 +8971,9 @@ function _drawOverlay(frame) {
       labelLimit,
       candidateCount: _lastSolveSnapshot.cohortCount,
       observationCount: sampledCount,
-      candidatesByLayer: _lastSolveSnapshot.cohortByLayer,
-      demandByLayer: _lastSolveSnapshot.demandByLayer,
-      cohortByLayer: _lastSolveSnapshot.cohortByLayer,
+      candidatesByLayer: _snapshotByLayer('cohortByLayer'),
+      demandByLayer: _snapshotByLayer('demandByLayer'),
+      cohortByLayer: _snapshotByLayer('cohortByLayer'),
       cohortCount: _lastSolveSnapshot.cohortCount,
       placementBuildCount: pass.placementBuildCount,
       selectedCount,
@@ -8113,7 +9139,7 @@ function _packSolveInput(pass, rowCount, protectedPainted) {
   p[P_LABEL_BUDGET] = pass.collectiveLabelBudget;
   p[P_PROTECTED] = protectedPainted;
   p[P_NOW] = pass.now;
-  p[P_LAST_SOLVE_AT] = _lastLabelSolveAt;
+  p[P_LAST_SOLVE_AT] = _lastLabelSolve[0];
   p[P_LAST_SOLVE_ALTITUDE] = _lastSolveSnapshot.altitude;
   p[P_MOTION] =
     _motionState === 'MOVING'
@@ -8143,9 +9169,14 @@ function _packSolveInput(pass, rowCount, protectedPainted) {
  * @param {OverlayPass} pass
  */
 function _solveOverlay(pass) {
-  _layerWeightsMap.clear();
-  _boxLayerIds.length = 0;
-  _boxLayerIdxById.clear();
+  // Kept within a Uint32, as `_layerSolveStamp` holds it: past 2^32 − 1 it
+  // starts again at 1, every slot's stamp cleared, so none can match.
+  _layerSweepStamp = (_layerSweepStamp + 1) >>> 0;
+  if (_layerSweepStamp === 0) {
+    _layerSolveStamp.fill(0);
+    _layerSweepStamp = 1;
+  }
+  _boxLayerCount = 0;
   _ensureSweepCapacity(pass.rowCount);
 
   // Every contact the sweep keeps, and those of them up for admission.
@@ -8153,11 +9184,18 @@ function _solveOverlay(pass) {
   let candidateCount = 0;
   let protectedPainted = 0;
   _protectedIconCount = 0;
-  _airCacheCount = 0;
+  _clearAirCache();
   const trackAirAperture =
     pass.groupBrackets || Boolean(pass.frame.hasSurfaceMarkers);
+  const trackVesselAir = _hasEnabledVesselLayer();
   let boxStateLayerId;
   let layerBoxStates;
+  // The source its rows' states and labels are read by slot (`_slotMarks`).
+  let markedCols = null;
+  let marks = null;
+  let layerLabels;
+  let labelMarks = null;
+  _beginSlotMarks();
   let prevSweepLayerId = '';
   let prevSweepLayerIdx = -1;
   let prevSweepLayerWeight = 1;
@@ -8184,10 +9222,28 @@ function _solveOverlay(pass) {
     if (layerId !== boxStateLayerId) {
       boxStateLayerId = layerId;
       layerBoxStates = _boxStatesByLayer.get(layerId);
+      layerLabels = pass.renderIdentities.get(layerId);
+      markedCols = null;
     }
-    const state = layerBoxStates?.get(sourceId);
-    const held = cols.records[slot];
-    if (held !== undefined && held._boxState !== state) held._boxState = state;
+    if (cols !== markedCols) {
+      markedCols = cols;
+      marks =
+        layerBoxStates === undefined
+          ? null
+          : _slotMarks(cols, layerBoxStates, false);
+      labelMarks =
+        layerLabels === undefined ? null : _slotMarks(cols, layerLabels, true);
+    }
+    const state =
+      marks !== null
+        ? _markedBoxState(marks, slot, layerId, sourceId)
+        : layerBoxStates?.get(sourceId);
+    if (marks === null) {
+      // Its record keeps the state it holds; one read by its slot is not.
+      const held = cols.records[slot];
+      if (held !== undefined && held._boxState !== state)
+        held._boxState = state;
+    }
     if (!_rowAboveHorizon(pass.occluder, cols, slot, type, state)) continue;
 
     const screen = _projectRowAt(
@@ -8236,7 +9292,7 @@ function _solveOverlay(pass) {
       continue;
     }
     if (!pass.allGlyphs && (flags & FLAG_PIP_LOD) !== 0 && !isTracked) {
-      if (trackAirAperture && type === 'AIR') {
+      if ((trackAirAperture || trackVesselAir) && type === 'AIR') {
         _rowBaseHalfExtents(
           cols,
           slot,
@@ -8253,13 +9309,24 @@ function _solveOverlay(pass) {
           sy >= -ph &&
           sy <= pass.height + ph
         ) {
-          const airR = Math.max(6.5, Math.min(pw, ph) * 0.85);
-          _airArgs[0] = sx;
-          _airArgs[1] = sy;
-          _airArgs[2] = airR;
-          _recordAirScreen();
-          _airCacheArgs[0] = airR;
-          _recordAirCacheRow(layerId, sourceId, cols, slot);
+          if (trackAirAperture) {
+            const airR = Math.max(6.5, Math.min(pw, ph) * 0.85);
+            _airArgs[0] = sx;
+            _airArgs[1] = sy;
+            _airArgs[2] = airR;
+            _recordAirScreen();
+            _airCacheArgs[0] = airR;
+            _recordAirCacheRow(layerId, sourceId, cols, slot, i);
+          }
+          if (trackVesselAir) {
+            _vesselAirArgs[0] = sx;
+            _vesselAirArgs[1] = sy;
+            _vesselAirArgs[2] = Math.max(6.5, pw);
+            _vesselAirArgs[3] = Math.max(6.5, ph);
+            _vesselAirArgs[4] = pass.width;
+            _vesselAirArgs[5] = pass.height;
+            _recordVesselAir();
+          }
         }
       }
       continue;
@@ -8302,14 +9369,25 @@ function _solveOverlay(pass) {
     }
     // On the screen: read as an object from here.
     const obj = _rowObject(cols, slot);
-    if (trackAirAperture && type === 'AIR') {
-      const airR = Math.max(6.5, Math.min(halfW, halfH) * 0.85);
-      _airArgs[0] = sx;
-      _airArgs[1] = sy;
-      _airArgs[2] = airR;
-      _recordAirScreen();
-      _airCacheArgs[0] = airR;
-      _recordAirCacheRow(layerId, sourceId, cols, slot);
+    if (type === 'AIR') {
+      if (trackAirAperture) {
+        const airR = Math.max(6.5, Math.min(halfW, halfH) * 0.85);
+        _airArgs[0] = sx;
+        _airArgs[1] = sy;
+        _airArgs[2] = airR;
+        _recordAirScreen();
+        _airCacheArgs[0] = airR;
+        _recordAirCacheRow(layerId, sourceId, cols, slot, i);
+      }
+      if (trackVesselAir) {
+        _vesselAirArgs[0] = sx;
+        _vesselAirArgs[1] = sy;
+        _vesselAirArgs[2] = Math.max(6.5, halfW);
+        _vesselAirArgs[3] = Math.max(6.5, halfH);
+        _vesselAirArgs[4] = pass.width;
+        _vesselAirArgs[5] = pass.height;
+        _recordVesselAir();
+      }
     }
 
     let depthAlpha = 1;
@@ -8323,7 +9401,10 @@ function _solveOverlay(pass) {
       const hidden = depthAlpha === 0;
       if (
         (hidden || _surfaceSuppressedKeys.size > 0) &&
-        pass.renderIdentities.get(layerId)?.has(sourceId)
+        layerLabels !== undefined &&
+        (labelMarks !== null
+          ? _markedLabel(labelMarks, slot)
+          : layerLabels.has(sourceId))
       ) {
         const key = _detectionKey(layerId, sourceId);
         if (hidden) {
@@ -8347,6 +9428,7 @@ function _solveOverlay(pass) {
       }
     }
 
+    const bracketShape = _bracketShapeFor(obj);
     const color = pass.colorFor(resolveTier(obj));
     _alphaSlots[0] = sx;
     _alphaSlots[1] = sy;
@@ -8365,7 +9447,11 @@ function _solveOverlay(pass) {
       apertureAlpha,
       pass.floorsSuspended
         ? 0
-        : !obj.skipLabel && pass.renderIdentities.get(layerId)?.has(sourceId)
+        : !obj.skipLabel &&
+            layerLabels !== undefined &&
+            (labelMarks !== null
+              ? _markedLabel(labelMarks, slot)
+              : layerLabels.has(sourceId))
           ? CALLOUT_BRACKET_FLOOR
           : // A tracked contact's ambient box is let go as it is tracked
             // (below, and between solves), so its held floor is not its.
@@ -8376,14 +9462,12 @@ function _solveOverlay(pass) {
     const bracketAlpha =
       (pass.allGlyphs && isTracked ? 1 : admissionAlpha) * sonarFactor;
     const admissionBand = bracketAlphaBand(admissionAlpha, BRACKET_ALPHA_STEPS);
-    const bracketShape = _bracketShapeFor(obj);
     const isOrbitalSat = obj.type === 'SAT';
     if (isOrbitalSat) {
-      _recordOrbitalScreen(
-        sx,
-        sy,
-        Math.max(5.5, Math.min(halfW, halfH) * 0.65),
-      );
+      _orbitalArgs[0] = sx;
+      _orbitalArgs[1] = sy;
+      _orbitalArgs[2] = Math.max(5.5, Math.min(halfW, halfH) * 0.65);
+      _recordOrbitalScreen();
     }
 
     if (obj.skipLabel) {
@@ -8517,15 +9601,23 @@ function _solveOverlay(pass) {
       layerWeight = prevSweepLayerWeight;
       layerHasSpot = prevSweepHasSpot;
     } else {
-      layerIdx = _boxLayerIdxById.get(layerId);
-      if (layerIdx === undefined) {
-        layerIdx = _boxLayerIds.length;
+      const slot = _layerSlot(layerId);
+      if (_layerSolveStamp[slot] !== _layerSweepStamp) {
+        // Met first this solve.
+        _layerSolveStamp[slot] = _layerSweepStamp;
+        layerIdx = _boxLayerCount++;
+        _layerSolveIdx[slot] = layerIdx;
+        _ensureLayerArrays(_boxLayerCount);
         _boxLayerIds[layerIdx] = layerId;
-        _boxLayerIdxById.set(layerId, layerIdx);
         layerWeight = layerWeightFor(layerId, pass.altitude, pass.flightSub);
-        _layerWeightsMap.set(layerId, layerWeight);
+        _boxLayerWeight[layerIdx] = layerWeight;
+        // Set where it changed (a number set in a Map is boxed): the label
+        // arbiter reads the weights of this solve's layers by id.
+        if (_layerWeightsMap.get(layerId) !== layerWeight)
+          _layerWeightsMap.set(layerId, layerWeight);
       } else {
-        layerWeight = _layerWeightsMap.get(layerId);
+        layerIdx = _layerSolveIdx[slot];
+        layerWeight = _boxLayerWeight[layerIdx];
       }
       layerHasSpot = pass.spotlightActive && hasLayerSpotlight(layerId);
       prevSweepLayerId = layerId;
@@ -8582,9 +9674,13 @@ function _solveOverlay(pass) {
     _sweepLayerIdx[idx] = layerIdx;
     if (!candidate) continue;
     candidateCount++;
-    _sweepPriority[idx] = _semanticPriority(obj, layerWeight, isSpotMatch);
+    _priorityArgs[0] = layerWeight;
+    _sweepPriority[idx] = _semanticPriority(obj, isSpotMatch);
     _sweepHash[idx] = obj._cohortHash;
   }
+  if (_boxLayerIds.length !== _boxLayerCount)
+    _boxLayerIds.length = _boxLayerCount;
+  if (sweepCount > _sweepUsed) _sweepUsed = sweepCount;
   _occlusionProbe.endFrame();
   _surfaceOcclusion.prune();
   if (_occlusionProbe.mode === 'sync' && !_surfaceDepthFallbackReported) {
@@ -8610,12 +9706,17 @@ function _solveOverlay(pass) {
   pass.effectiveLabelBudget = out.effectiveLabelBudget;
   _effectiveLabelBudget = out.effectiveLabelBudget;
   _worldBoxLevel = out.worldLevel;
-  _demandByLayer.clear();
+  // The demand the label arbiter reads: this solve's layers, each set where
+  // it changed, the others let go.
   for (let l = 0; l < _boxLayerIds.length; l++) {
     const layerId = _boxLayerIds[l];
-    _demandByLayer.set(layerId, out.layerDemand[l]);
+    const demand = out.layerDemand[l];
+    _boxLayerDemand[l] = demand;
+    if (_demandByLayer.get(layerId) !== demand)
+      _demandByLayer.set(layerId, demand);
     if (out.layerQuotaSet[l]) _prevBoxQuotas.set(layerId, out.layerQuota[l]);
   }
+  _dropStaleLayers();
   // Its releases, in the order it made them: a kept incumbent's clears one
   // made earlier in the solve.
   for (let r = 0; r < out.releaseCount; r++) {
@@ -8741,8 +9842,8 @@ function _solveOverlay(pass) {
   phaseBegin(PHASE_LABELS);
   // The cohort the solve chose, built into label candidates in its order:
   // every incumbent label, then each label cell's winner.
-  _solveCandidates.length = 0;
-  _cohortByLayerCounts.clear();
+  _cohortLayerCount = 0;
+  for (let l = 0; l < _boxLayerCount; l++) _cohortByLayerIdx[l] = 0;
   let solveCandCount = 0;
   pass.totalLabelEligibleDemand = out.totalLabelEligibleDemand;
   for (let c = 0; c < out.cohortCount; c++) {
@@ -8775,53 +9876,55 @@ function _solveOverlay(pass) {
       _iconObstacleHash,
       _sweepSpotlight[idx] === 1,
     );
-    if (cand && !pass.candidateMap.has(cand.key)) {
-      pass.candidateMap.set(cand.key, cand);
+    if (cand && !_isCurrentCandidate(cand.key)) {
+      _addCandidate(cand);
       _solveCandidates[solveCandCount++] = cand;
-      _cohortByLayerCounts.set(
-        layerId,
-        (_cohortByLayerCounts.get(layerId) || 0) + 1,
-      );
+      const l = _sweepLayerIdx[idx];
+      if (_cohortByLayerIdx[l]++ === 0)
+        _cohortLayerOrder[_cohortLayerCount++] = l;
     }
   }
-  _solveCandidates.length = solveCandCount;
+  if (_solveCandidates.length !== solveCandCount)
+    _solveCandidates.length = solveCandCount;
 
   // Keep ownership during a moving-corner conflict. Paint checks the actual
   // plate rectangles and waits for clearance before showing the loser again.
   const spotlightChangedNow = _spotlightChanged;
   _spotlightChanged = false;
-  _layerLimitsMap.clear();
+  // Read only where flights are thinned (`limitsByLayer`), and then it holds
+  // these two alone: set where they changed, never cleared.
   if (pass.flightSub > 0) {
     const flightCap = flightCalloutCapFor(
       pass.effectiveLabelBudget,
       pass.flightSub,
     );
-    _layerLimitsMap.set('flights', flightCap);
-    _layerLimitsMap.set('local-adsb', flightCap);
+    if (_layerLimitsMap.get('flights') !== flightCap)
+      _layerLimitsMap.set('flights', flightCap);
+    if (_layerLimitsMap.get('local-adsb') !== flightCap)
+      _layerLimitsMap.set('local-adsb', flightCap);
   }
-  _labelArbiter.solve(_solveCandidates, {
-    capacity: pass.effectiveLabelBudget,
-    strategy: _allocationStrategy,
-    layerWeights: _layerWeightsMap,
-    limitsByLayer: pass.flightSub > 0 ? _layerLimitsMap : undefined,
-    demandByLayer: _demandByLayer,
-    now: pass.now,
-    preserveIncumbents: !pass.cameraTeleported && !spotlightChangedNow,
-    spread: 'radial',
-    incumbentOverlap: 'yield',
-    checkLeaders: true,
-    freezeCorners: !pass.cameraTeleported && _motionState !== 'REST',
-    onReject: markRelease,
-    retainAcrossQuotas: pass.allGlyphs,
-    holdAllIncumbents:
-      (!pass.allGlyphs || _orbitalActive) &&
-      !pass.cameraTeleported &&
-      _motionState !== 'REST',
-    holdOnMotionConflict: !pass.cameraTeleported && _motionState !== 'REST',
-    maxNewAdmissions: maxNewLabels,
-    staggerStepMs: pass.isSettle ? MOTION_SETTLE_STAGGER_STEP_MS : 0,
-    staggerCapMs: pass.isSettle ? MOTION_SETTLE_STAGGER_CAP_MS : 0,
-  });
+  // Its options written into one object kept for every solve (a literal
+  // each solve is made anew).
+  const options = _labelSolveOptions;
+  options.capacity = pass.effectiveLabelBudget;
+  options.strategy = _allocationStrategy;
+  options.layerWeights = _layerWeightsMap;
+  options.limitsByLayer = pass.flightSub > 0 ? _layerLimitsMap : undefined;
+  options.demandByLayer = _demandByLayer;
+  options.now = pass.now;
+  options.preserveIncumbents = !pass.cameraTeleported && !spotlightChangedNow;
+  options.freezeCorners = !pass.cameraTeleported && _motionState !== 'REST';
+  options.retainAcrossQuotas = pass.allGlyphs;
+  options.holdAllIncumbents =
+    (!pass.allGlyphs || _orbitalActive) &&
+    !pass.cameraTeleported &&
+    _motionState !== 'REST';
+  options.holdOnMotionConflict =
+    !pass.cameraTeleported && _motionState !== 'REST';
+  options.maxNewAdmissions = maxNewLabels;
+  options.staggerStepMs = pass.isSettle ? MOTION_SETTLE_STAGGER_STEP_MS : 0;
+  options.staggerCapMs = pass.isSettle ? MOTION_SETTLE_STAGGER_CAP_MS : 0;
+  _labelArbiter.solve(_solveCandidates, options);
   if (
     pass.inSettleRamp &&
     (newBoxesAdmitted >= maxNewBoxes ||
@@ -8848,21 +9951,16 @@ function _solveOverlay(pass) {
   }
   phaseEnd(PHASE_LABELS);
   pass.solveMs = performance.now() - solveStarted;
-  _lastLabelSolveAt = pass.now;
+  _lastLabelSolve[0] = pass.now;
   _labelSolveDirty = false;
-  _lastSolveSnapshot = {
-    altitude: pass.altitude,
-    demandByLayer: Object.fromEntries(_demandByLayer),
-    cohortByLayer: Object.fromEntries(_cohortByLayerCounts),
-    cohortCount: solveCandCount,
-  };
+  _solveSnapshot.altitude = pass.altitude;
+  _solveSnapshot.cohortCount = solveCandCount;
+  _lastSolveSnapshot = _solveSnapshot;
   pass.didSolve = true;
 
   // Refresh live render identities right after solve so T1 vs T2 brackets match.
-  _labelArbiter.liveIdentities(
-    { includeFading: true, now: pass.now },
-    _renderIdentities,
-  );
+  _liveIdentityOptions.now = pass.now;
+  _labelArbiter.liveIdentities(_liveIdentityOptions, _renderIdentities);
   _pruneCandidateCache();
 
   // 3b. Commit exited/lost BoxStates with interruptible fade-out alpha.
