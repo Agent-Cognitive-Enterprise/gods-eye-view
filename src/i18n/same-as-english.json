@@ -68,7 +68,8 @@
     "{utc} UTC",
     "▲ {frp} MW",
     "{n} MW",
-    "HUD"
+    "HUD",
+    "{area} · {span}"
   ],
   "de": [
     "1 min/s",
@@ -349,6 +350,7 @@
     "{h} h {m} min",
     "{n} min",
     "{n} ac",
+    "{area} · {span}",
     "1 H",
     "12 H",
     "15 MIN",
@@ -596,6 +598,7 @@
     "Visible",
     "Visual",
     "{n} ac",
+    "{area} · {span}",
     "1 H",
     "12 H",
     "15 MIN",
@@ -919,6 +922,7 @@
     "HUD",
     "Guide",
     "Style",
+    "{area} · {span}",
     "% POPULATION",
     "1 H",
     "12 H",
@@ -1232,6 +1236,7 @@
     "REPLAY",
     "HUD",
     "{n} ac",
+    "{area} · {span}",
     "1 H",
     "12 H",
     "15 MIN",
@@ -1365,6 +1370,7 @@
     "Wikidata",
     "Wikipedia",
     "HUD",
+    "{area} · {span}",
     "AI",
     "CPU {before} → {after}"
   ],
@@ -1599,6 +1605,7 @@
     "Status",
     "HUD",
     "{n} ac",
+    "{area} · {span}",
     "1 H",
     "12 H",
     "15 MIN",
@@ -1679,7 +1686,8 @@
     "{region}, {country}",
     "{time} UTC",
     "{utc} UTC",
-    "KEYHOLE"
+    "KEYHOLE",
+    "{area} · {span}"
   ],
   "sv": [
     "1 min/s",
@@ -1902,6 +1910,7 @@
     "{name} − {km} km",
     "polygon",
     "{time} UTC",
+    "{area} · {span}",
     "15 MIN",
     "1 H",
     "6 H",
@@ -1974,7 +1983,8 @@
     "{n}°",
     "{region}, {country}",
     "{time} UTC",
-    "{utc} UTC"
+    "{utc} UTC",
+    "{area} · {span}"
   ],
   "zh-CN": [
     "1090 MHz",
@@ -2078,6 +2088,7 @@
     "{value} km²",
     "km²",
     "{n} mm",
+    "{area} · {span}",
     "CPU {before} → {after}"
   ],
   "zh-Hant": [
@@ -2182,6 +2193,7 @@
     "{value} km²",
     "km²",
     "{n} mm",
+    "{area} · {span}",
     "CPU {before} → {after}"
   ],
   "he": [
@@ -2307,6 +2319,7 @@
     "ΔE",
     "ΔN",
     "≥ {value} MW",
-    "▲ {frp} MW"
+    "▲ {frp} MW",
+    "{area} · {span}"
   ]
 }
