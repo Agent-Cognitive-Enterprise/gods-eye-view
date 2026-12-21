@@ -428,9 +428,8 @@ test('a key upstream or the base holds twice merges with its last value, and is 
     locale({ A: 'newer', B: 'b', C: 'ours' }),
     "written once, in the rule's layout",
   );
-  assert.equal(out.notes.length, 2);
-  assert.match(out.notes[0], /"A": the base side holds it more than once/);
-  assert.match(out.notes[1], /"A": the upstream side holds it more than once/);
+  assert.deepEqual(out.notes, [], 'nothing for a person to check');
+  assert.deepEqual(out.repeated, ['A'], 'listed once, apart from the notes');
 });
 
 test('a repeat inside a plural entry is found too', () => {
@@ -442,7 +441,7 @@ test('a repeat inside a plural entry is found too', () => {
   });
   assert.equal(out.refused, undefined);
   assert.deepEqual(JSON.parse(out.text), { '# ships': { one: 'b' } });
-  assert.match(out.notes.join('\n'), /"# ships > one": the base side/);
+  assert.deepEqual(out.repeated, ['# ships > one']);
 });
 
 test('a repeat is still refused on our side, or laid out any other way', () => {

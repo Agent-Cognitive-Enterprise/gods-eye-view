@@ -599,6 +599,7 @@ export function upstreamCheck(options, cwd = process.cwd()) {
           file,
           rule: outcome.rule,
           notes: outcome.notes,
+          repeated: outcome.repeated ?? [],
         });
     }
     // A merge that failed for anything but the conflicts just settled, or
@@ -671,9 +672,10 @@ export function withResolved(message, resolved) {
   if (!resolved.length) return `${text}\n`;
   const list = [
     'Conflicts merged by rule (scripts/merge-resolvers.mjs):',
-    ...resolved.flatMap(({ file, rule, notes = [] }) => [
+    ...resolved.flatMap(({ file, rule, notes = [], repeated = [] }) => [
       `- ${file} (${rule})`,
       ...notes.map((note) => `  - check: ${note}`),
+      ...repeated.map((key) => `  - held twice, last value kept: ${key}`),
     ]),
   ].join('\n');
   const paragraphs = text.split(/\n{2,}/);
@@ -708,9 +710,11 @@ export function formatReport(report) {
   list('Merge conflicts', report.conflicts);
   if (report.resolved?.length) {
     out.push('', '### Merged by rule', '');
-    for (const { file, rule, notes } of report.resolved) {
+    for (const { file, rule, notes, repeated = [] } of report.resolved) {
       out.push(`- \`${file}\` (${rule})`);
       for (const note of notes) out.push(`  - check: ${note}`);
+      for (const key of repeated)
+        out.push(`  - held twice, last value kept: ${key}`);
     }
   }
   list('Changed on both sides', report.overlap);

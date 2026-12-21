@@ -195,9 +195,7 @@ function parseAll(sides, format, { repeatsAllowed = false } = {}) {
     if (parsed.why) return { why: parsed.why };
     out[label] = parsed.value;
     for (const name of parsed.repeated)
-      repeated.push(
-        `${JSON.stringify(name)}: the ${label} side holds it more than once; its last value is the one read and merged`,
-      );
+      if (!repeated.includes(name)) repeated.push(name);
   }
   return { values: out, repeated };
 }
@@ -216,7 +214,7 @@ export function mergeLocale(sides) {
   if (parsed.why) return refuse(parsed.why);
   const { base, ours, upstream } = parsed.values;
   const out = {};
-  const notes = [...parsed.repeated];
+  const notes = [];
   const get = (object, key) =>
     Object.hasOwn(object, key) ? object[key] : MISSING;
   const keys = [
@@ -240,7 +238,9 @@ export function mergeLocale(sides) {
     }
     if (value !== MISSING) out[key] = value;
   }
-  return { text: formatLocale(out), notes };
+  // Keys a side held twice: read as the app reads them, so no person needs
+  // to check them; listed apart from the notes, which do.
+  return { text: formatLocale(out), notes, repeated: parsed.repeated };
 }
 
 const ICON_LIST = /(icon_names=)([a-z0-9_]+(?:,[a-z0-9_]+)*)/g;
@@ -556,5 +556,9 @@ export function resolveConflict(cwd, file) {
   const add = spawnSync('git', ['add', '--', file], { cwd, encoding: 'utf8' });
   if (add.status !== 0)
     return { rule: rule.name, refused: `git add failed: ${add.stderr.trim()}` };
-  return { rule: rule.name, notes: outcome.notes };
+  return {
+    rule: rule.name,
+    notes: outcome.notes,
+    repeated: outcome.repeated ?? [],
+  };
 }
