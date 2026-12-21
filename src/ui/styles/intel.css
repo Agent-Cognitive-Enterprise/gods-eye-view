@@ -983,24 +983,17 @@ body:not(.cockpit-mode) #intel-hud .hud-bottom-right .hud-bracket {
   background: #000;
 }
 /* Enlarged: a quarter of the screen (half its width and height, 16:9),
-   top right, above the panels and below dialogs and pop-ups. */
+   bottom left, where LIVE TV sits (the user's choice), above the panels and
+   below dialogs and pop-ups. 64px up leaves the map credits under it
+   readable (#cesium-credits, bottom 36px: they must stay visible). */
 .live-tv-screen.is-big {
   position: fixed;
-  top: 72px;
-  inset-inline-end: 16px;
+  bottom: 64px;
+  inset-inline-start: 16px;
   z-index: 150;
   width: min(50vw, calc(50vh * 16 / 9));
   margin: 0;
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.6);
-}
-/* A docked Context column covers the right edge: sit beside it. */
-body.context-docked .live-tv-screen.is-big {
-  inset-inline-end: calc(var(--context-dock-width) + 16px);
-  width: min(
-    50vw,
-    calc(50vh * 16 / 9),
-    calc(100vw - var(--context-dock-width) - 32px)
-  );
 }
 video.live-tv-media {
   cursor: zoom-in;
