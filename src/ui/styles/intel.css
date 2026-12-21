@@ -984,11 +984,16 @@ body:not(.cockpit-mode) #intel-hud .hud-bottom-right .hud-bracket {
 }
 /* Enlarged: a quarter of the screen (half its width and height, 16:9),
    bottom left, where LIVE TV sits (the user's choice), above the panels and
-   below dialogs and pop-ups. 64px up leaves the map credits under it
-   readable (#cesium-credits, bottom 36px: they must stay visible). */
+   below dialogs and pop-ups. Its foot clears the Omnibar dock (56px tall,
+   from --omnibar-dock-raised), so the search, the World Timeline and the
+   map credits under them stay usable and visible (the credits must stay
+   visible). Without the dock (cockpit) the credits rise to about
+   2vh + 5rem + 40px below 1200px wide: it clears that too. */
 .live-tv-screen.is-big {
   position: fixed;
-  bottom: 64px;
+  bottom: calc(
+    var(--omnibar-dock-raised, calc(2vh + 5rem + 40px)) + 56px + 8px
+  );
   inset-inline-start: 16px;
   z-index: 150;
   width: min(50vw, calc(50vh * 16 / 9));
