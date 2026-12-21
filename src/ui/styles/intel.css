@@ -983,11 +983,12 @@ body:not(.cockpit-mode) #intel-hud .hud-bottom-right .hud-bracket {
   background: #000;
 }
 /* Enlarged: a quarter of the screen (half its width and height, 16:9),
-   bottom left, where LIVE TV sits (the user's choice), above the panels and
-   below dialogs and pop-ups. Its foot clears the Omnibar dock (56px tall,
-   from --omnibar-dock-raised), so the search, the World Timeline and the
-   map credits under them stay usable and visible (the credits must stay
-   visible). Without the dock (cockpit) the credits rise to about
+   bottom left, where LIVE TV sits (the user's choice), above the panels
+   (cockpit's stack is 147) and under the Omnibar (150) and its dock (149),
+   so search results and the chat panel, which open upward over it, stay on
+   top. Its foot clears the dock (56px tall, from --omnibar-dock-raised), so
+   the World Timeline and the map credits under it stay visible (the credits
+   must). Without the dock (cockpit) the credits rise to about
    2vh + 5rem + 40px below 1200px wide: it clears that too. */
 .live-tv-screen.is-big {
   position: fixed;
@@ -995,7 +996,7 @@ body:not(.cockpit-mode) #intel-hud .hud-bottom-right .hud-bracket {
     var(--omnibar-dock-raised, calc(2vh + 5rem + 40px)) + 56px + 8px
   );
   inset-inline-start: 16px;
-  z-index: 150;
+  z-index: 148;
   width: min(50vw, calc(50vh * 16 / 9));
   margin: 0;
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.6);
