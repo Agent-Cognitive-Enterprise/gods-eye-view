@@ -46,7 +46,118 @@ function canonicalStrings(text) {
  * the form, and no duplicate key, which JSON.parse silently drops, goes
  * missing). An escaped character comes back written out.
  */
-function parseExact(text, format, label) {
+/**
+ * Every entry of a JSON text in order, a repeated key included (JSON.parse
+ * keeps only one): objects as [key, node] lists, arrays as lists, the rest as
+ * values. Throws on anything JSON.parse would refuse.
+ */
+function entriesOf(text) {
+  let at = 0;
+  const space = () => {
+    while (/[ \t\n\r]/.test(text[at] ?? '')) at += 1;
+  };
+  const STRING =
+    /"(?:[^"\\\u0000-\u001f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"/y;
+  const OTHER = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null/y;
+  const token = (pattern) => {
+    pattern.lastIndex = at;
+    const found = pattern.exec(text);
+    if (!found) throw new Error(`unexpected text at ${at}`);
+    at = pattern.lastIndex;
+    return JSON.parse(found[0]);
+  };
+  const expect = (char) => {
+    space();
+    if (text[at] !== char) throw new Error(`expected ${char} at ${at}`);
+    at += 1;
+  };
+  const node = () => {
+    space();
+    if (text[at] === '{') {
+      at += 1;
+      const entries = [];
+      space();
+      if (text[at] === '}') {
+        at += 1;
+        return { entries };
+      }
+      for (;;) {
+        space();
+        const key = token(STRING);
+        expect(':');
+        entries.push([key, node()]);
+        space();
+        if (text[at] === ',') at += 1;
+        else return (expect('}'), { entries });
+      }
+    }
+    if (text[at] === '[') {
+      at += 1;
+      const items = [];
+      space();
+      if (text[at] === ']') {
+        at += 1;
+        return { items };
+      }
+      for (;;) {
+        items.push(node());
+        space();
+        if (text[at] === ',') at += 1;
+        else return (expect(']'), { items });
+      }
+    }
+    return { value: token(text[at] === '"' ? STRING : OTHER) };
+  };
+  const root = node();
+  space();
+  if (at !== text.length) throw new Error(`trailing text at ${at}`);
+  return root;
+}
+
+/** The entries written as JSON.stringify(value, null, 2) writes a value. */
+function layoutOf(tree, indent = '') {
+  const inner = `${indent}  `;
+  if (tree.entries)
+    return tree.entries.length
+      ? `{\n${tree.entries.map(([key, child]) => `${inner}${JSON.stringify(key)}: ${layoutOf(child, inner)}`).join(',\n')}\n${indent}}`
+      : '{}';
+  if (tree.items)
+    return tree.items.length
+      ? `[\n${tree.items.map((child) => `${inner}${layoutOf(child, inner)}`).join(',\n')}\n${indent}]`
+      : '[]';
+  return JSON.stringify(tree.value);
+}
+
+/**
+ * The keys a catalog repeats (as "outer > inner" paths), when it is laid out
+ * exactly as JSON.stringify(value, null, 2) would write its entries, repeats
+ * kept, and escapes already written out; null when it is laid out otherwise.
+ */
+function repeatedKeys(canonical) {
+  let tree;
+  try {
+    tree = entriesOf(canonical);
+  } catch {
+    return null;
+  }
+  if (`${layoutOf(tree)}\n` !== canonical) return null;
+  const repeated = [];
+  const walk = (node, path) => {
+    if (node.items) node.items.forEach((child) => walk(child, path));
+    if (!node.entries) return;
+    const seen = new Set();
+    for (const [key, child] of node.entries) {
+      const name = [...path, key].join(' > ');
+      if (seen.has(key) && !repeated.includes(name)) repeated.push(name);
+      seen.add(key);
+      walk(child, [...path, key]);
+    }
+  };
+  walk(tree, []);
+  return repeated;
+}
+
+function parseExact(text, format, label, { repeatsAllowed = false } = {}) {
   let value;
   try {
     value = JSON.parse(text);
@@ -60,19 +171,35 @@ function parseExact(text, format, label) {
   // Checked once escapes are written out, so "\u005f_proto__" is caught too.
   if (/"__proto__"\s*:/.test(canonical))
     return { why: `the ${label} side has a "__proto__" key` };
-  if (format(value) !== canonical)
-    return { why: `the ${label} side is not laid out as this rule writes it` };
-  return { value };
+  if (format(value) !== canonical) {
+    // Upstream's own catalogs have held a key twice (2026-12): the app reads
+    // the last, as JSON.parse does, so that is the value merged. Only on the
+    // base and upstream sides; one of ours is refused, as before.
+    const repeated = repeatsAllowed ? repeatedKeys(canonical) : null;
+    if (!repeated?.length)
+      return {
+        why: `the ${label} side is not laid out as this rule writes it`,
+      };
+    return { value, repeated };
+  }
+  return { value, repeated: [] };
 }
 
-function parseAll(sides, format) {
+function parseAll(sides, format, { repeatsAllowed = false } = {}) {
   const out = {};
+  const repeated = [];
   for (const label of ['base', 'ours', 'upstream']) {
-    const parsed = parseExact(sides[label], format, label);
+    const parsed = parseExact(sides[label], format, label, {
+      repeatsAllowed: repeatsAllowed && label !== 'ours',
+    });
     if (parsed.why) return { why: parsed.why };
     out[label] = parsed.value;
+    for (const name of parsed.repeated)
+      repeated.push(
+        `${JSON.stringify(name)}: the ${label} side holds it more than once; its last value is the one read and merged`,
+      );
   }
-  return { values: out };
+  return { values: out, repeated };
 }
 
 const formatLocale = (value) => `${JSON.stringify(value, null, 2)}\n`;
@@ -85,11 +212,11 @@ const formatLocale = (value) => `${JSON.stringify(value, null, 2)}\n`;
  * key order, then the keys only ours has, as earlier merges left them.
  */
 export function mergeLocale(sides) {
-  const parsed = parseAll(sides, formatLocale);
+  const parsed = parseAll(sides, formatLocale, { repeatsAllowed: true });
   if (parsed.why) return refuse(parsed.why);
   const { base, ours, upstream } = parsed.values;
   const out = {};
-  const notes = [];
+  const notes = [...parsed.repeated];
   const get = (object, key) =>
     Object.hasOwn(object, key) ? object[key] : MISSING;
   const keys = [

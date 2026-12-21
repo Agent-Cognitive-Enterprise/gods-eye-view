@@ -409,3 +409,57 @@ test('rules are picked by path', () => {
   assert.equal(ruleFor('dev/conformance/index.html'), null);
   assert.equal(ruleFor('package.json'), null);
 });
+
+// Upstream's catalogs held a key twice in 2026-12; the app reads the last.
+const twice = (outer, inner = '') =>
+  `{\n  "A": "first",\n${inner}  "B": "b",\n  "A": "${outer}"\n}\n`;
+
+test('a key upstream or the base holds twice merges with its last value, and is noted', () => {
+  const ours = locale({ A: 'last', B: 'b', C: 'ours' });
+  const out = mergeLocale({
+    base: twice('last'),
+    ours,
+    upstream: twice('newer'),
+  });
+  assert.equal(out.refused, undefined);
+  assert.deepEqual(JSON.parse(out.text), { A: 'newer', B: 'b', C: 'ours' });
+  assert.equal(
+    out.text,
+    locale({ A: 'newer', B: 'b', C: 'ours' }),
+    "written once, in the rule's layout",
+  );
+  assert.equal(out.notes.length, 2);
+  assert.match(out.notes[0], /"A": the base side holds it more than once/);
+  assert.match(out.notes[1], /"A": the upstream side holds it more than once/);
+});
+
+test('a repeat inside a plural entry is found too', () => {
+  const nested = '{\n  "# ships": {\n    "one": "a",\n    "one": "b"\n  }\n}\n';
+  const out = mergeLocale({
+    base: nested,
+    ours: locale({ '# ships': { one: 'b' } }),
+    upstream: nested,
+  });
+  assert.equal(out.refused, undefined);
+  assert.deepEqual(JSON.parse(out.text), { '# ships': { one: 'b' } });
+  assert.match(out.notes.join('\n'), /"# ships > one": the base side/);
+});
+
+test('a repeat is still refused on our side, or laid out any other way', () => {
+  const good = locale({ A: 'a' });
+  assert.match(
+    mergeLocale({ base: good, ours: twice('x'), upstream: good }).refused,
+    /ours side is not laid out/,
+  );
+  // Four spaces: not the rule's layout, repeat or not.
+  const loose = '{\n    "A": "a",\n    "A": "b"\n}\n';
+  assert.match(
+    mergeLocale({ base: good, ours: good, upstream: loose }).refused,
+    /upstream side is not laid out/,
+  );
+  // A repeat hidden by an escape is written out first, so still matched.
+  const escaped = `{\n  "A": "a",\n  "${escape('A')}": "b"\n}\n`;
+  const out = mergeLocale({ base: good, ours: good, upstream: escaped });
+  assert.equal(out.refused, undefined);
+  assert.deepEqual(JSON.parse(out.text), { A: 'b' });
+});
