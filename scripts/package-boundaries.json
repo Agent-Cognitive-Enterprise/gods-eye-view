@@ -5057,10 +5057,9 @@
       "src/styles/sensorWarp.js",
       "src/styles/styleStages.js",
       "src/time/worldClock.js",
-      "src/fork/cableStyle.js",
-      "src/data/geoid.js"
+      "src/fork/cableStyle.js"
     ],
-    "external": ["cesium", "kdbush", "egm96-universal"]
+    "external": ["cesium", "kdbush"]
   },
   "bundled-cables": {
     "exports": ["./sources/bundled-cables"],
